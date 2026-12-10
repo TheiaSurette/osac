@@ -105,7 +105,8 @@ console:
     existingSecret: ""  # Secret with key existingSecretKey (default clientSecret)
     existingSecretKey: clientSecret
     idp: osac
-    # Public BFF callback, e.g. https://ai-grid-provider-console-<ns>.apps.../oauth/callback
+    # Public BFF callback, e.g. https://ai-grid-provider-console-<ns>.apps.../oauth/callback.
+    # With console.plugin.enabled the chart adds Route …-oauth (path /oauth) for this URL.
     redirectUrl: ""
     # Required with url: absolute OSAC plugin URL after hub login (https://<osac-ui>/…).
     # Post-callback redirects are limited to this URL's host (open-redirect guard).
