@@ -82,7 +82,11 @@ OSAC login session and needs no standalone OpenShift OAuth secret.
 
 Set `console.plugin.oidcIssuerUrl` and `console.plugin.oidcClientId` to the values
 used by OSAC UI. For a private issuer CA, configure
-`console.plugin.caBundleConfigMapName` and `console.plugin.caBundleKey`.
+`console.plugin.caBundleConfigMapName` and `console.plugin.caBundleKey` for the
+BFF OIDC validator, **and** `backend.trustedCABundle` (key `ca-bundle.crt`) for the
+backend's Keycloak Admin API calls (Organizations/Tenants) — without the backend
+trust bundle, Tenants/List fails with a TLS error and the OSAC UI shows
+"Unable to load organizations". See [Trusted CAs](#trusted-cas) below.
 
 Monitoring uses `console.perses`. Configure Perses to accept the OSAC user's
 access token and restrict the configured project and global datasources to
