@@ -396,7 +396,7 @@ describe('subscriptions', () => {
     await user.click(screen.getByTestId('create-subscription-button'));
   };
 
-  it('retries a create whose answer was lost with its request_token, and follows the subscription it created', async () => {
+  it('retries a create whose answer was lost, and follows the subscription it created', async () => {
     const service = new MockConsoleService();
     const subscriptions = seedSubscriptionsOf(service);
     subscriptions.idSuffix = '-x7k2pq';
@@ -411,11 +411,8 @@ describe('subscriptions', () => {
     await createTestTeam(service);
     expect(await toast('Subscription Test team saved to Git')).toBeVisible();
     expect(screen.queryByText(/Unable to confirm/)).not.toBeInTheDocument();
-    const sent = subscriptions.sent('create');
-    // The first send, its retry, and the create the first one made: one token for all.
-    const tokens = new Set(sent.map((r) => r.requestToken));
-    expect(tokens.size).toBe(1);
-    expect([...tokens][0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    // The Fulfillment API has no create idempotency token: each create carries only its object.
+    for (const r of subscriptions.sent('create')) expect(r.requestToken ?? '').toBe('');
     expect(subscriptions.subscriptions.filter((s) => s.id.startsWith('test-team'))).toHaveLength(1);
     expect(await screen.findByRole('link', { name: 'Test team' })).toHaveAttribute(
       'href',
@@ -423,12 +420,14 @@ describe('subscriptions', () => {
     );
   });
 
-  it('sends the same request_token for each submit from one form, so a first send that landed is not created twice', async () => {
+  it('a resubmit the backend answers AlreadyExists points to the subscription the earlier submit created, so it is not created twice', async () => {
     const service = new MockConsoleService();
     const subscriptions = seedSubscriptionsOf(service);
     subscriptions.idSuffix = '-x7k2pq';
     // The first submit creates the subscription, but its answer, within the form's wait, is
-    // Unavailable: the form shows it.
+    // Unavailable: the form shows it. The second submit takes the same name, which the backend
+    // now refuses itself: the Fulfillment API has no create idempotency token, so uniqueness is
+    // the backend's rule, not a token's.
     subscriptions.before.create = async (request) => {
       delete subscriptions.before.create;
       await subscriptions
@@ -455,17 +454,24 @@ describe('subscriptions', () => {
     await user.click(screen.getByTestId('save-rate-limits'));
     await user.click(screen.getByTestId('create-subscription-button'));
     expect(await screen.findByText(/backend is unavailable/)).toBeVisible();
+    subscriptions.before.create = () => {
+      throw new ConnectError('Subscription "test-team-x7k2pq" already exists', Code.AlreadyExists);
+    };
     await user.click(screen.getByTestId('create-subscription-button'));
-    expect(await toast('Subscription Test team saved to Git')).toBeVisible();
-    const tokens = subscriptions.sent('create').map((r) => r.requestToken);
-    expect(tokens.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(tokens).size).toBe(1);
-    // One subscription, the first submit's, which the second submit's answer names.
-    expect(subscriptions.subscriptions.filter((s) => s.id.startsWith('test-team'))).toHaveLength(1);
-    expect(await screen.findByRole('link', { name: 'Test team' })).toHaveAttribute(
+    // The form says an earlier submit already created it, and links it: same subscription, once.
+    const alert = (await screen.findByRole('heading', { name: /Unable to create subscription/ })).closest(
+      '.pf-v6-c-alert',
+    ) as HTMLElement;
+    await waitFor(() =>
+      expect(alert).toHaveTextContent(
+        'An earlier submit from this form already created subscription test-team-x7k2pq. Open it, or start a new create.',
+      ),
+    );
+    expect(screen.getByRole('link', { name: 'test-team-x7k2pq' })).toHaveAttribute(
       'href',
       '/subscriptions/view/test-team-x7k2pq',
     );
+    expect(subscriptions.subscriptions.filter((s) => s.id.startsWith('test-team'))).toHaveLength(1);
   });
 
   it('says in plain words when an earlier submit from the form already created the subscription with other values', async () => {
@@ -499,7 +505,12 @@ describe('subscriptions', () => {
     await user.click(screen.getByTestId('save-rate-limits'));
     await user.click(screen.getByTestId('create-subscription-button'));
     expect(await screen.findByText(/backend is unavailable/)).toBeVisible();
-    // The user changes the name and submits again: same token, other values.
+    // The user changes the name and submits again: the backend, which now owns create uniqueness,
+    // answers AlreadyExists naming the id the first submit created (the Fulfillment API has no
+    // idempotency token to say the payload differed).
+    subscriptions.before.create = () => {
+      throw new ConnectError('Subscription "test-team-x7k2pq" already exists', Code.AlreadyExists);
+    };
     await user.clear(name);
     await user.paste('Test team 2');
     await user.click(screen.getByTestId('create-subscription-button'));

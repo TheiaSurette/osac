@@ -311,8 +311,10 @@ export class FakeSubscriptions {
           const policy = this.policies.find((p) => p.id === `${earlier.id}-policy`);
           return { object: this.joined(created, models), authPolicy: policy };
         }
-        if (this.subscriptions.some((s) => s.id === object.id)) {
-          throw new ConnectError(`Subscription "${object.id}" already exists`, Code.AlreadyExists);
+        if (this.subscriptions.some((s) => s.id === `${object.id}${this.idSuffix}`)) {
+          // The id the create would take, after the suffix the backend appends.
+          const id = `${object.id}${this.idSuffix}`;
+          throw new ConnectError(`Subscription "${id}" already exists`, Code.AlreadyExists);
         }
         const subscription = this.check(clone(SubscriptionSchema, object), models);
         subscription.id = `${object.id}${this.idSuffix}`;

@@ -13,8 +13,7 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { createConnectQueryKey, createQueryOptions, useTransport } from '@connectrpc/connect-query';
 import { isCancelledError, useQueryClient } from '@tanstack/react-query';
 import { describeError } from '../api/connect/errors';
-import { createConsoleTransport } from '../api/connect/transport';
-import { useConsoleSession } from '../context/useConsoleSession';
+import { useFulfillmentTransport } from '../plugin/fulfillmentTransport';
 import { Clusters } from '../gen/ai_grid/v1/clusters_service_pb';
 import { get as getCluster } from '../gen/ai_grid/v1/clusters_service-Clusters_connectquery';
 import { Models } from '../gen/ai_grid/v1/models_service_pb';
@@ -258,13 +257,12 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   now = Date.now,
 }) => {
   const transport = useTransport();
-  const { checkSession } = useConsoleSession();
-  // Subscriptions (and their create/resend/read-back) go through OSAC Fulfillment, not the BFF.
-  const defaultFulfillmentTransport = useMemo(
-    () => createConsoleTransport({ baseUrl: `${window.location.origin}/api/fulfillment`, checkSession }),
-    [checkSession],
-  );
-  const fulfillmentTransport = fulfillmentTransportProp ?? defaultFulfillmentTransport;
+  // Subscriptions (and their create/resend/read-back) go through OSAC Fulfillment, not the BFF:
+  // useFulfillmentTransport serves the backend's transport, `/api/fulfillment` in the browser and
+  // a test's BackendProvider transport (FulfillmentTransportOverride) under test; a test that
+  // renders this provider alone passes its own with the prop.
+  const fromFulfillmentContext = useFulfillmentTransport();
+  const fulfillmentTransport = fulfillmentTransportProp ?? fromFulfillmentContext;
   const queryClient = useQueryClient();
   const { notify: addNotification } = useNotifications();
   const notify = useCallback(
