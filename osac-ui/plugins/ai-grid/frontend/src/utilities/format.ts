@@ -3,7 +3,8 @@ export const EMPTY_VALUE = '—';
 
 /**
  * A number with thousands separators and every decimal it has: 1,000,000 or 0.0001. Always en-US, as
- * the wording guide asks, not the reader's locale.
+ * the console's wording rules ask
+ * (ai-grid-cloud/ai-grid-provider-console, frontend/AGENTS.md), not the reader's locale.
  */
 export const formatLocaleNumber = (value: number | bigint): string =>
   value.toLocaleString('en-US', { maximumFractionDigits: 20 });

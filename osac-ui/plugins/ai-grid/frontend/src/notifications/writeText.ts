@@ -8,8 +8,8 @@
 // once, and the hub then installs what its role needs, or lets it go: a cluster is "provisioned"
 // once the hub's ready check passes, which never covers MaaS. An organization's save is complete
 // when the backend answers.
-// They follow the wording guide: "Unable to <verb> <object>" for errors, no end punctuation in
-// titles.
+// They follow the console's wording rules (ai-grid-cloud/ai-grid-provider-console,
+// frontend/AGENTS.md): "Unable to <verb> <object>" for errors, no end punctuation in titles.
 import { clusterRoles } from '../pages/clusters/roles';
 import { modelPath } from '../pages/models/modelUtils';
 import {
