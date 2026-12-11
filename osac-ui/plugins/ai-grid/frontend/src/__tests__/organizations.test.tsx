@@ -92,6 +92,16 @@ const saveEdit = async (user: User) => {
   await openStep(user, 'Review');
   await user.click(screen.getByRole('button', { name: 'Save' }));
 };
+
+/**
+ * The organization's page once a save's navigation lands. The edit wizard's Review summary carries
+ * the same organization-configuration-details testid as the page, so wait for the page's own
+ * Actions menu, which the wizard never shows, before reading the page.
+ */
+const savedDetails = async () => {
+  await screen.findByTestId('organization-actions');
+  return screen.getByTestId('organization-configuration-details');
+};
 /** A user the console couldn't load: the pages show, but without write actions. A viewer
  * (isProviderAdmin false) sees no pages at all (App.test.tsx). */
 const unknownUser = () => {
@@ -183,7 +193,9 @@ it('onboards organization details then IdP, saves only after review and orders n
   await user.click(screen.getByRole('button', { name: 'Next' }));
   await user.click(screen.getByRole('button', { name: 'Create organization' }));
   const table = await screen.findByTestId('organizations-table');
-  expect(await within(table).findByText('Tenant 1 SSO')).toBeVisible();
+  // The list reads through Fulfillment, which doesn't return identity providers: the organization
+  // shows without one, though the create wrote it (the backend keeps it).
+  expect(await within(table).findByTestId('missing-idp-tenant1')).toHaveTextContent(NO_IDP);
   expect(table).toHaveTextContent('tenant1.example.com');
   expect(await screen.findByText('Organization tenant1 created')).toBeVisible();
   const [sent] = tenantsOf(service).sent('create');
@@ -192,16 +204,17 @@ it('onboards organization details then IdP, saves only after review and orders n
   expect(tenantsOf(service).tenants[0].spec?.identityProvider?.config?.clientSecretSecretName).toBe('tenant1-secret');
 });
 
-it('opens an organization from the list and edits its domains, with until when the issuer can change', async () => {
+it('opens an organization from the list and edits its domains, its identity provider unread from Fulfillment', async () => {
   const service = emptyService();
   addOrganization(service, input);
   const user = userEvent.setup();
   renderAt('/organizations', service);
   const table = await screen.findByTestId('organizations-table');
-  await user.click(within(table).getByRole('link', { name: 'tenant1' }));
-  expect(await screen.findByTestId('organization-configuration-details')).toHaveTextContent(
-    'https://sso.example.com/tenant1',
-  );
+  await user.click(await within(table).findByRole('link', { name: 'tenant1' }));
+  // The page reads through Fulfillment, which doesn't return identity providers: even one this
+  // backend has shows as none.
+  const details = await screen.findByTestId('organization-configuration-details');
+  expect(within(details).getByRole('heading', { name: NO_IDP })).toBeVisible();
   expect(screen.getByRole('heading', { name: 'tenant1' })).toBeVisible();
   await user.click(screen.getByTestId('organization-actions'));
   await user.click(screen.getByRole('menuitem', { name: 'Edit' }));
@@ -213,26 +226,26 @@ it('opens an organization from the list and edits its domains, with until when t
   // Nothing changed yet, so Review can't save.
   await openStep(user, 'Review');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-  // Every identity provider field can change, the issuer too, whose help says until when.
+  // The identity provider fields open empty — the Fulfillment read carries none of what the
+  // backend stores — every one editable, with the create-time example, not the edit-time warning.
   await openStep(user, 'Identity provider');
+  expect(screen.getByRole('textbox', { name: 'Identity provider name' })).toHaveValue('');
   expect(screen.getByRole('textbox', { name: 'Identity provider name' })).toBeEnabled();
   expect(screen.getByRole('textbox', { name: 'Client ID' })).toBeEnabled();
+  expect(screen.getByRole('textbox', { name: 'Issuer' })).toHaveValue('');
   expect(screen.getByRole('textbox', { name: 'Issuer' })).toBeEnabled();
   expect(screen.getByRole('textbox', { name: 'Issuer' })).not.toHaveAttribute('readonly');
-  expect(
-    screen.getByText(
-      "The issuer can be edited only until a user logs in through this identity provider. After that, to use a different issuer, remove the users' links to this identity provider in Keycloak, or create a new organization.",
-    ),
-  ).toBeVisible();
+  expect(screen.getByText('For example https://sso.example.com/realms/acme.')).toBeVisible();
+  expect(screen.queryByText(/The issuer can be edited only until/)).not.toBeInTheDocument();
   await openStep(user, 'Organization details');
   const domain = screen.getByRole('textbox', { name: 'Domain 1' });
   await user.clear(domain);
   await user.paste('updated.example.com');
   await saveEdit(user);
   expect(await screen.findByText('Changes to organization tenant1 saved')).toBeVisible();
-  const details = await screen.findByTestId('organization-configuration-details');
-  expect(details).toHaveTextContent('updated.example.com');
-  expect(details).toHaveTextContent('https://sso.example.com/tenant1');
+  const saved = await savedDetails();
+  expect(within(saved).getByRole('heading', { name: NO_IDP })).toBeVisible();
+  await waitFor(() => expect(saved).toHaveTextContent('updated.example.com'));
 });
 
 it('deletes an organization from its page after its name is typed', async () => {
@@ -311,7 +324,10 @@ it('keeps onboarding input on conflicts and allows cancel without saving', async
   expect(screen.getByTestId('organization-configuration-details')).toHaveTextContent('tenant1');
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
   await user.click(within(await screen.findByTestId('discard-changes-modal')).getByRole('button', { name: 'Discard' }));
-  expect(await screen.findByTestId('organizations-table')).toHaveTextContent('Tenant 1 SSO');
+  const table = await screen.findByTestId('organizations-table');
+  // The stored organization stands, without the identity provider the list can't read.
+  expect(await within(table).findByTestId('missing-idp-tenant1')).toHaveTextContent(NO_IDP);
+  expect(table).toHaveTextContent('tenant1.example.com');
   expect(tenantsOf(service).tenants).toHaveLength(1);
 });
 
@@ -368,7 +384,9 @@ it('an organization named create opens its details by id', async () => {
   const link = within(table).getByRole('link', { name: 'create' });
   expect(link).toHaveAttribute('href', `/organizations/${created.id}`);
   await user.click(link);
-  expect(await screen.findByTestId('organization-configuration-details')).toHaveTextContent('Tenant 1 SSO');
+  expect(
+    within(await screen.findByTestId('organization-configuration-details')).getByRole('heading', { name: NO_IDP }),
+  ).toBeVisible();
   expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument();
 });
 
@@ -391,7 +409,10 @@ it('create: Back keeps input, and Cancel asks before discarding it', async () =>
   expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('unsaved-tenant');
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
   await user.click(within(await screen.findByTestId('discard-changes-modal')).getByRole('button', { name: 'Discard' }));
-  expect(await screen.findByTestId('organizations-table')).toHaveTextContent('Tenant 1 SSO');
+  const table = await screen.findByTestId('organizations-table');
+  // The stored organization is untouched, without the identity provider the list can't read.
+  expect(await within(table).findByTestId('missing-idp-tenant1')).toHaveTextContent(NO_IDP);
+  expect(table).toHaveTextContent('tenant1.example.com');
   expect(tenantsOf(service).tenants).toEqual(existing);
 });
 
@@ -412,7 +433,10 @@ it('edit: Cancel leaves at once without changes, and returns to the organization
   await user.paste('unsaved.example.com');
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
   await user.click(within(await screen.findByTestId('discard-changes-modal')).getByRole('button', { name: 'Discard' }));
-  expect(await screen.findByTestId('organization-configuration-details')).toHaveTextContent('Tenant 1 SSO');
+  const details = await screen.findByTestId('organization-configuration-details');
+  // Back on the organization's page, its domains as stored; its identity provider still unread.
+  expect(details).toHaveTextContent('tenant1.example.com');
+  expect(within(details).getByRole('heading', { name: NO_IDP })).toBeVisible();
   expect(tenantsOf(service).tenants).toEqual(stored);
 });
 
@@ -632,27 +656,27 @@ it('edit: an organization without domains, as Keycloak allows, gets one before a
   expect(update.object?.spec?.domains).toEqual(['initech.example.com']);
 });
 
-it('edit: changes an identity provider in place, its issuer included, with its mask', async () => {
+it('edit: writes a filled-in identity provider with its mask, the Fulfillment read having shown none', async () => {
   const service = new MockConsoleService();
   const user = userEvent.setup();
   renderAt(`/organizations/${ACME_ID}/edit`, service);
   await openStep(user, 'Identity provider');
+  // acme-robotics has a stored provider the backend keeps; the Fulfillment read shows none of it,
+  // so the form opens blank and anything typed is a provider to add, not to change.
   const clientId = screen.getByRole('textbox', { name: 'Client ID' });
-  await waitFor(() => expect(clientId).toHaveValue('ai-grid'));
-  await user.clear(clientId);
-  await user.paste('ai-grid-v2');
-  const secret = screen.getByRole('textbox', { name: 'Client secret reference' });
-  await user.clear(secret);
-  await user.paste('acme-robotics-oidc-client-v2');
-  await user.click(screen.getByRole('checkbox', { name: 'Validate signature' }));
-  const issuer = screen.getByRole('textbox', { name: 'Issuer' });
-  await user.clear(issuer);
-  await user.paste('https://sso.example.com/realms/acme-corp');
-  // The backend refuses a new issuer once a user has logged in through the provider, so the form
-  // warns under the field while it holds one.
+  expect(clientId).toHaveValue('');
+  await fillRequiredIdp(user, [
+    ['Client ID', 'ai-grid-v2'],
+    ['Client secret reference', 'acme-robotics-oidc-client-v2'],
+    ['Issuer', 'https://sso.example.com/realms/acme-corp'],
+    ['Authorization URL', 'https://sso.example.com/auth'],
+    ['Token URL', 'https://sso.example.com/token'],
+    ['JSON Web Key Set (JWKS) URL', 'https://sso.example.com/certs'],
+  ]);
+  // A provider the form can't see has no stored issuer to differ from, so the form warns of none.
   expect(
-    screen.getByText('A new issuer is saved only if no user has logged in through this identity provider'),
-  ).toBeVisible();
+    screen.queryByText('A new issuer is saved only if no user has logged in through this identity provider'),
+  ).not.toBeInTheDocument();
   await saveEdit(user);
   expect(await screen.findByText('Changes to organization acme-robotics saved')).toBeVisible();
 
@@ -663,7 +687,7 @@ it('edit: changes an identity provider in place, its issuer included, with its m
   const config = update.object?.spec?.identityProvider?.config;
   expect(config?.clientId).toBe('ai-grid-v2');
   expect(config?.clientSecretSecretName).toBe('acme-robotics-oidc-client-v2');
-  expect(config?.validateSignature).toBe(false);
+  expect(config?.validateSignature).toBe(true);
   expect(config?.issuer).toBe('https://sso.example.com/realms/acme-corp');
   expect(update.object?.spec?.domains).toEqual([]);
   const stored = tenantsOf(service).find(ACME_ID);
@@ -671,23 +695,29 @@ it('edit: changes an identity provider in place, its issuer included, with its m
   expect(stored?.metadata?.version).toBe(2);
   expect(stored?.spec?.identityProvider?.config?.clientId).toBe('ai-grid-v2');
   expect(stored?.spec?.identityProvider?.config?.issuer).toBe('https://sso.example.com/realms/acme-corp');
-  const details = await screen.findByTestId('organization-configuration-details');
-  expect(details).toHaveTextContent('ai-grid-v2');
-  expect(details).toHaveTextContent('https://sso.example.com/realms/acme-corp');
+  // The save's own answer lists the endpoints; the reloaded page reads Fulfillment again, which
+  // still shows none of it.
+  const details = await savedDetails();
+  expect(within(details).getByRole('heading', { name: NO_IDP })).toBeVisible();
 });
 
-it('edit: an identity provider is validated as on create and cannot be removed', async () => {
+it('edit: validates a filled-in identity provider as on create, and a blank one sends nothing', async () => {
   const service = new MockConsoleService();
   const user = userEvent.setup();
   renderAt(`/organizations/${ACME_ID}/edit`, service);
   await openStep(user, 'Identity provider');
+  // The Fulfillment read shows no stored provider, so the form starts blank.
   const clientId = screen.getByRole('textbox', { name: 'Client ID' });
-  await waitFor(() => expect(clientId).toHaveValue('ai-grid'));
-  await user.clear(clientId);
+  expect(clientId).toHaveValue('');
+  // A partly filled provider isn't valid, as on create.
+  await user.click(screen.getByRole('textbox', { name: 'Identity provider name' }));
+  await user.paste('Acme Robotics SSO');
+  await user.click(clientId);
   await user.tab();
   expect(screen.getByText('Client ID is required.')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Review' })).toBeDisabled();
-  // Clearing every field doesn't remove it: a blank provider is as invalid as a partial one.
+  // Clearing every field returns the form to blank, which sends nothing — not a removal of the
+  // provider the backend keeps (and the form can't see). A save is nothing to send.
   for (const name of [
     'Identity provider name',
     'Description',
@@ -701,7 +731,11 @@ it('edit: an identity provider is validated as on create and cannot be removed',
   ]) {
     await user.clear(screen.getByRole('textbox', { name }));
   }
-  expect(screen.getByRole('button', { name: 'Review' })).toBeDisabled();
+  await user.clear(clientId);
+  await user.clear(screen.getByRole('textbox', { name: 'Issuer' }));
+  expect(screen.getByRole('button', { name: 'Review' })).toBeEnabled();
+  await openStep(user, 'Review');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument();
   expect(tenantsOf(service).sent('update')).toEqual([]);
 });
@@ -719,16 +753,16 @@ it("edit: shows an identity provider refused in the backend's words, and a save 
   const user = userEvent.setup();
   renderAt(`/organizations/${ACME_ID}/edit`, service);
   await openStep(user, 'Identity provider');
-  const title = screen.getByRole('textbox', { name: 'Identity provider name' });
-  await waitFor(() => expect(title).toHaveValue('Acme Robotics SSO'));
-  await user.click(title);
-  await user.paste(' v2');
+  // The Fulfillment read shows none of the stored provider, so the edit types one in from scratch.
+  await user.click(screen.getByRole('textbox', { name: 'Identity provider name' }));
+  await user.paste('Acme Robotics SSO v2');
+  await fillRequiredIdp(user, requiredIdp);
   await saveEdit(user);
   expect(await screen.findByText('Unable to save organization')).toBeVisible();
   expect(screen.getByText(refusal.rawMessage)).toBeVisible();
 
   await user.click(screen.getByRole('button', { name: 'Save' }));
-  // The issuer didn't change, so the message says nothing about it.
+  // the form never saw a stored issuer, so the message says nothing about one.
   expect(await screen.findByText(MAYBE_SAVED)).toBeVisible();
   expect(screen.queryByText(UNAVAILABLE)).not.toBeInTheDocument();
   // The form keeps the input.
@@ -775,10 +809,12 @@ it.each([
   const user = userEvent.setup();
   renderAt(`/organizations/${ACME_ID}/edit`, service);
   await openStep(user, 'Identity provider');
+  // The Fulfillment read shows none of the stored provider, so the edit types one in from scratch.
   const title = screen.getByRole('textbox', { name: 'Identity provider name' });
-  await waitFor(() => expect(title).toHaveValue('Acme Robotics SSO'));
+  expect(title).toHaveValue('');
   await user.click(title);
   await user.paste(' v2');
+  await fillRequiredIdp(user, requiredIdp);
   await saveEdit(user);
   expect(await screen.findByText('Unable to save organization')).toBeVisible();
   expect(screen.getByText(shown)).toBeVisible();
@@ -788,7 +824,7 @@ it.each([
 it.each([
   ['Unavailable', unavailable()],
   ['DeadlineExceeded', new ConnectError('the backend did not answer in time', Code.DeadlineExceeded)],
-])('edit: a new issuer answered %s may already be in use for logging in', async (_code, answer) => {
+])('edit: a save answered %s may have landed, without the issuer note a stored issuer made', async (_code, answer) => {
   const service = new MockConsoleService();
   tenantsOf(service).before.update = () => {
     throw answer;
@@ -796,14 +832,21 @@ it.each([
   const user = userEvent.setup();
   renderAt(`/organizations/${ACME_ID}/edit`, service);
   await openStep(user, 'Identity provider');
+  // The Fulfillment read shows no stored issuer, so the form cannot tell a new issuer from the
+  // stored one: the save says only that it may have landed, nothing about logins using it.
   const issuer = screen.getByRole('textbox', { name: 'Issuer' });
-  await waitFor(() => expect(issuer).toHaveValue('https://sso.example.com/realms/acme-robotics'));
-  await user.clear(issuer);
-  await user.paste('https://sso.example.com/realms/acme-corp');
+  expect(issuer).toHaveValue('');
+  await fillRequiredIdp(user, [
+    ['Client ID', 'client'],
+    ['Client secret reference', 'secret'],
+    ['Issuer', 'https://sso.example.com/realms/acme-corp'],
+    ['Authorization URL', 'https://idp.example.com/auth'],
+    ['Token URL', 'https://idp.example.com/token'],
+    ['JSON Web Key Set (JWKS) URL', 'https://idp.example.com/certs'],
+  ]);
   await saveEdit(user);
-  // If it landed, Keycloak already uses the new issuer, which the backend's own message (never
-  // shown: it embeds raw errors) says too.
-  expect(await screen.findByText(`${MAYBE_SAVED} ${ISSUER_MAYBE_SAVED}`)).toBeVisible();
+  expect(await screen.findByText(MAYBE_SAVED)).toBeVisible();
+  expect(screen.queryByText(ISSUER_MAYBE_SAVED)).not.toBeInTheDocument();
 });
 
 it('edit: warns on leaving only when a save would send something', async () => {
@@ -872,12 +915,14 @@ it('create without an identity provider sends none, and Review says so', async (
   expect(sent.object?.spec?.identityProvider).toBeUndefined();
 });
 
-it('lists the identity provider by title, warns without one, and shows no status the backend lacks', async () => {
+it('lists no identity provider Fulfillment returns, and warns without one, with no status the backend lacks', async () => {
   const service = new MockConsoleService();
   addOrganization(service, { name: 'umbrella-biotech', domains: ['umbrella.example.com'] }, 'u');
   renderAt('/organizations', service);
+  // The list reads through Fulfillment, which doesn't return identity providers: even acme's
+  // stored one shows as none, exactly as an organization that never had one.
   const acme = await screen.findByRole('row', { name: /^acme-robotics / });
-  expect(acme).toHaveTextContent('Acme Robotics SSO');
+  expect(within(acme).getByTestId('missing-idp-acme-robotics')).toHaveTextContent(NO_IDP);
   expect(acme).not.toHaveTextContent('https://sso.example.com/realms/acme-robotics');
   const umbrella = screen.getByRole('row', { name: /^umbrella-biotech / });
   // AI grid has none, so the cell says so, as a cluster without a role does, with what that means
@@ -885,15 +930,14 @@ it('lists the identity provider by title, warns without one, and shows no status
   const missing = within(umbrella).getByTestId('missing-idp-umbrella-biotech');
   expect(missing).toHaveTextContent(NO_IDP);
   expect(within(umbrella).queryByText('—')).not.toBeInTheDocument();
-  await userEvent.setup().hover(missing);
+  await userEvent.setup().hover(within(acme).getByTestId('missing-idp-acme-robotics'));
   expect(await screen.findByRole('tooltip')).toHaveTextContent(NO_IDP_REASON);
   // The backend's Tenant reports no state (TenantStatus is empty), so the list has no Status column.
   expect(screen.queryByRole('columnheader', { name: /Status/ })).not.toBeInTheDocument();
 });
 
-it('the organization page shows its domains and created date, endpoints folded', async () => {
+it('the organization page shows its domains and created date, with no identity provider to fold', async () => {
   const service = new MockConsoleService();
-  const user = userEvent.setup();
   renderAt(`/organizations/${ACME_ID}`, service);
   const details = await screen.findByTestId('organization-configuration-details');
   expect(details).toHaveTextContent('acme-robotics.example.com');
@@ -903,10 +947,12 @@ it('the organization page shows its domains and created date, endpoints folded',
   expect(details).not.toHaveTextContent('Verified');
   // Created reads relative, as on every page, with the time itself on the element.
   expect(within(details).getByText(/ ago$/)).toHaveAttribute('datetime', '2026-09-01T09:00:00.000Z');
-  const tokenUrl = screen.getByText('https://sso.example.com/realms/acme-robotics/protocol/openid-connect/token');
-  expect(tokenUrl).not.toBeVisible();
-  await user.click(screen.getByRole('button', { name: 'OIDC endpoints' }));
-  expect(tokenUrl).toBeVisible();
+  // The identity provider, unread from Fulfillment, shows as none: no endpoints to fold open.
+  expect(within(details).getByRole('heading', { name: NO_IDP })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'OIDC endpoints' })).not.toBeInTheDocument();
+  expect(
+    screen.queryByText('https://sso.example.com/realms/acme-robotics/protocol/openid-connect/token'),
+  ).not.toBeInTheDocument();
 });
 
 it.each(['', '/edit'])('loads the other organization when the id in /organizations/:id%s changes', async (suffix) => {
@@ -1025,7 +1071,8 @@ it('edit: adds an identity provider to an organization without one, validated as
   expect(tenantsOf(service).find(organization.id)?.spec?.identityProvider?.config?.clientSecretSecretName).toBe(
     'secret',
   );
-  expect(await screen.findByTestId('organization-configuration-details')).toHaveTextContent('Tenant 1 SSO');
+  // The details page reads through Fulfillment again: the provider just written doesn't show.
+  expect(within(await savedDetails()).getByRole('heading', { name: NO_IDP })).toBeVisible();
 });
 
 it("edit: shows an add refused for a provider this API did not create in the backend's words", async () => {

@@ -111,7 +111,13 @@ export type SubscriptionStatusView = {
  * other compliance it reports.
  */
 export type Verdict =
-  'active' | 'policy' | 'subscription' | 'policyDegraded' | 'subscriptionDegraded' | 'provisioned' | 'provisioning';
+  | 'active'
+  | 'policy'
+  | 'subscription'
+  | 'policyDegraded'
+  | 'subscriptionDegraded'
+  | 'provisioned'
+  | 'provisioning';
 
 const DEGRADED = 'Degraded';
 
@@ -269,12 +275,13 @@ export const readBack = async (
 export type ResendCreate = (request: string) => Promise<string | undefined>;
 
 /**
- * A subscription create whose answer was lost, sent again with the same request_token until
- * `sentAt` plus READBACK_MS: the backend answers with the subscription the first send created, or
- * creates it now, so the answer names it either way (`landed`). AlreadyExists means the token went
- * with another payload, someone else's as far as anyone can tell; InvalidArgument and
- * FailedPrecondition are the create's own refusal. Any other failure leaves the outcome unknown, and
- * so does the deadline, after which it never sends again.
+ * A subscription create whose answer was lost, sent again until `sentAt` plus READBACK_MS: the
+ * backend answers with the subscription the first send created (or creates it now — the Fulfillment
+ * API has no idempotency token, but the id the create names is unique, so the backend's
+ * AlreadyExists for it names the id the first send created), so the answer names it either way
+ * (`landed`); any other AlreadyExists means the name is someone else's, as far as anyone can tell;
+ * InvalidArgument and FailedPrecondition are the create's own refusal. Any other failure leaves the
+ * outcome unknown, and so does the deadline, after which it never sends again.
  */
 export const retryCreate = async (
   target: WriteTarget & { resend: string },
@@ -290,13 +297,25 @@ export const retryCreate = async (
     const landed = id && id !== target.id ? { ...target, id } : target;
     return { response: success(succeededText(landed)), landed };
   } catch (err) {
-    const code = ConnectError.from(err).code;
-    if (code === Code.AlreadyExists) {
+    const connectError = ConnectError.from(err);
+    if (connectError.code === Code.AlreadyExists) {
+      // The Fulfillment API has no create idempotency token: an AlreadyExists that names an id is
+      // the backend saying the id is taken — the first send created it, as far as this form can
+      // tell — so the retry confirms it, as the form itself does on a resubmit. Any other
+      // AlreadyExists (a token-era backend, a message that names no id) stays a warning.
+      const created = /Subscription "([^"]+)" already exists/.exec(connectError.rawMessage)?.[1];
+      if (created) {
+        const landed = { ...target, id: created };
+        return { response: success(succeededText(landed)), landed };
+      }
       return { response: warning(tokenTakenText(target, describeError(err).message)) };
     }
     // Refusals of the request itself, which the first send got too. Anything else (sign-in, access,
     // a backend or Git failure) says nothing about whether the first send landed: still unknown.
-    if (!isUnknownOutcome(err) && (code === Code.InvalidArgument || code === Code.FailedPrecondition)) {
+    if (
+      !isUnknownOutcome(err) &&
+      (connectError.code === Code.InvalidArgument || connectError.code === Code.FailedPrecondition)
+    ) {
       return { response: error(failedText(target, describeError(err).message)) };
     }
   }

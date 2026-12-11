@@ -13,15 +13,19 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { createConnectQueryKey, createQueryOptions, useTransport } from '@connectrpc/connect-query';
 import { isCancelledError, useQueryClient } from '@tanstack/react-query';
 import { describeError } from '../api/connect/errors';
+import { useFulfillmentTransport } from '../plugin/fulfillmentTransport';
 import { Clusters } from '../gen/ai_grid/v1/clusters_service_pb';
 import { get as getCluster } from '../gen/ai_grid/v1/clusters_service-Clusters_connectquery';
 import { Models } from '../gen/ai_grid/v1/models_service_pb';
 import { get as getModel } from '../gen/ai_grid/v1/models_service-Models_connectquery';
 import { fromJsonString } from '@bufbuild/protobuf';
 import { callUnaryMethod } from '@connectrpc/connect-query';
-import { Subscriptions, SubscriptionsCreateRequestSchema } from '../gen/ai_grid/v1/subscriptions_service_pb';
-import { create as createSubscription } from '../gen/ai_grid/v1/subscriptions_service-Subscriptions_connectquery';
-import { get as getSubscription } from '../gen/ai_grid/v1/subscriptions_service-Subscriptions_connectquery';
+import {
+  Subscriptions,
+  SubscriptionsCreateRequestSchema,
+} from '../gen-fulfillment/osac/public/v1/subscriptions_service_pb';
+import { create as createSubscription } from '../gen-fulfillment/osac/public/v1/subscriptions_service-Subscriptions_connectquery';
+import { get as getSubscription } from '../gen-fulfillment/osac/public/v1/subscriptions_service-Subscriptions_connectquery';
 import { noteUserAction } from '../pages/clusters/useClusters';
 import { toModelView } from '../pages/models/modelView';
 import { readyConditionOf } from '../pages/subscriptions/subscriptionText';
@@ -237,6 +241,8 @@ type Props = {
   routePrefix?: string;
   /** Resolves when the form has waited long enough (FORM_WAIT_MS); a test ends it itself. */
   formWait?: (signal: AbortSignal) => Promise<void>;
+  /** For tests: Fulfillment Connect transport (defaults to `/api/fulfillment`). */
+  fulfillmentTransport?: import('@connectrpc/connect').Transport;
   /** For tests. */
   now?: () => number;
 };
@@ -247,9 +253,16 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   owner,
   routePrefix,
   formWait = defaultFormWait,
+  fulfillmentTransport: fulfillmentTransportProp,
   now = Date.now,
 }) => {
   const transport = useTransport();
+  // Subscriptions (and their create/resend/read-back) go through OSAC Fulfillment, not the BFF:
+  // useFulfillmentTransport serves the backend's transport, `/api/fulfillment` in the browser and
+  // a test's BackendProvider transport (FulfillmentTransportOverride) under test; a test that
+  // renders this provider alone passes its own with the prop.
+  const fromFulfillmentContext = useFulfillmentTransport();
+  const fulfillmentTransport = fulfillmentTransportProp ?? fromFulfillmentContext;
   const queryClient = useQueryClient();
   const { notify: addNotification } = useNotifications();
   const notify = useCallback(
@@ -346,7 +359,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
         }
         const { object, authPolicies } = await fetchLatest(() =>
           queryClient.fetchQuery({
-            ...createQueryOptions(getSubscription, { id }, { transport }),
+            ...createQueryOptions(getSubscription, { id }, { transport: fulfillmentTransport }),
             staleTime: 0,
             retry: false,
           }),
@@ -371,15 +384,20 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
         throw err;
       }
     },
-    [queryClient, transport],
+    [queryClient, transport, fulfillmentTransport],
   );
 
-  // A lost create's retry with its request_token (retryCreate).
+  // A lost create's retry (retryCreate).
   const resend = useCallback<ResendCreate>(
     async (request) =>
-      (await callUnaryMethod(transport, createSubscription, fromJsonString(SubscriptionsCreateRequestSchema, request)))
-        .object?.id,
-    [transport],
+      (
+        await callUnaryMethod(
+          fulfillmentTransport,
+          createSubscription,
+          fromJsonString(SubscriptionsCreateRequestSchema, request),
+        )
+      ).object?.id,
+    [fulfillmentTransport],
   );
 
   const { startWatch, landed } = useMemo(() => {
