@@ -161,6 +161,8 @@ export const test = base.extend<{ grid: GridFixture }>({
         case '/api/fulfillment/osac.public.v1.ClusterVersions/List':
         case '/api/fulfillment/osac.public.v1.Projects/List':
           return route.fulfill({ json: { items: [], size: 0, total: 0 } });
+        case '/api/fulfillment/osac.public.v1.SelfSubjectAccessReviews/Create':
+          return route.fulfill({ json: { object: { status: { allowed: false } } } });
         case '/api/fulfillment/osac.public.v1.Tenants/List':
         case '/api/fulfillment/osac.private.v1.Tenants/List':
           return route.fulfill({ json: { items: [] } });
