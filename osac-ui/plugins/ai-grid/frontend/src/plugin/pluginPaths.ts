@@ -1,4 +1,4 @@
-import { generatePath, matchPath } from 'react-router-dom';
+import { generatePath, matchPath, parsePath } from 'react-router-dom';
 import type { NotificationLink } from '../notifications/useNotifications';
 
 export const AI_GRID_PATH = '/extensions/ai-grid';
@@ -27,17 +27,48 @@ export const pluginModelPaths = {
     generatePath(`${AI_GRID_PATH}/${pluginModelRoutes.edit}`, { id: encodeURIComponent(id) }),
 };
 
-// The shared write notifications build standalone links. Only model actions differ under the plugin mount.
-export const pluginWriteActionPath = ({ title, to }: NotificationLink) => {
-  const { pathname, search, hash } = new URL(to, 'https://local.invalid');
-  const edit = matchPath('/models/:id/edit', pathname)?.params.id;
-  if (edit !== undefined) return `${pluginModelPaths.modelEditPath(decodeURIComponent(edit))}${search}${hash}`;
+const otherActionRoutes = [
+  ...Object.values(pluginSections).map((section) => `/${section}`),
+  `/${pluginSections.clusters}/:name`,
+  `/${pluginSections.subscriptions}/create`,
+  `/${pluginSections.subscriptions}/view/:id`,
+  `/${pluginSections.subscriptions}/edit/:id`,
+];
 
-  const view = matchPath('/models/:id', pathname)?.params.id;
-  // Standalone view links for a model named deploy share the creation path.
-  if (view !== undefined && (view !== 'deploy' || title === 'View model')) {
-    return `${pluginModelPaths.modelViewPath(decodeURIComponent(view))}${search}${hash}`;
+export const pluginActionPath = ({ to, modelView }: NotificationLink) => {
+  const { pathname = '', search = '', hash = '' } = parsePath(to);
+  const mounted = pathname.startsWith(`${AI_GRID_PATH}/`);
+  const relative = mounted ? pathname.slice(AI_GRID_PATH.length) : pathname;
+  const suffix = `${search}${hash}`;
+
+  if (matchPath(`/${pluginModelRoutes.deploy}`, relative)) {
+    return `${modelView === true ? pluginModelPaths.modelViewPath('deploy') : pluginModelPaths.modelDeployPath}${suffix}`;
   }
 
-  return `${AI_GRID_PATH}${to}`;
+  const canonicalModel = [pluginModelRoutes.view, pluginModelRoutes.edit].some((route) =>
+    matchPath(`/${route}`, relative),
+  );
+  // Mounted model links already written in the new format keep their canonical meaning.
+  if (!mounted || !canonicalModel) {
+    const legacyEdit = /^\/models\/([^/]+)\/edit\/?$/.exec(relative)?.[1];
+    if (legacyEdit) return `${AI_GRID_PATH}/${pluginModelRoutes.edit.replace(':id', () => legacyEdit)}${suffix}`;
+
+    const legacyView = /^\/models\/([^/]+)\/?$/.exec(relative)?.[1];
+    if (legacyView) return `${AI_GRID_PATH}/${pluginModelRoutes.view.replace(':id', () => legacyView)}${suffix}`;
+  }
+
+  if (canonicalModel || otherActionRoutes.some((route) => matchPath(route, relative))) {
+    return `${AI_GRID_PATH}${relative}${suffix}`;
+  }
+
+  return undefined;
+};
+
+export const storedPluginActionPath = (action: NotificationLink) => {
+  // Older notifications had only a label and the legacy URL to distinguish model actions.
+  const to =
+    action.title === 'Edit model' && matchPath(`${AI_GRID_PATH}/models/view/edit`, parsePath(action.to).pathname ?? '')
+      ? action.to.slice(AI_GRID_PATH.length)
+      : action.to;
+  return pluginActionPath({ ...action, to, modelView: action.title === 'View model' ? true : action.modelView });
 };
