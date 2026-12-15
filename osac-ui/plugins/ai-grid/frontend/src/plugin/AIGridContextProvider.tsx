@@ -15,7 +15,7 @@ import { groupForWrite, writesArePaused } from './apiRouting';
 import { PluginConfigProvider } from './PluginConfigProvider';
 import { PluginNotifications } from './PluginNotifications';
 import { PLUGIN_API_PREFIX, pluginConsoleService } from './pluginConsoleService';
-import { AI_GRID_PATH } from './pluginPaths';
+import { AI_GRID_PATH, pinPluginModelAction } from './pluginPaths';
 import { usePluginRouting } from './pluginRoutingContext';
 
 type State = Pick<ConsoleSession, 'user' | 'userLoaded' | 'userError'>;
@@ -61,7 +61,7 @@ const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid
     [canReadPublic, checkSession],
   );
   return (
-    <NotificationsProvider storage={browserStorage} owner={owner}>
+    <NotificationsProvider storage={browserStorage} owner={owner} normalizeAction={pinPluginModelAction}>
       <NotificationWatcherProvider>
         <BackgroundWritesProvider
           storage={browserStorage}

@@ -9,6 +9,7 @@ import { notificationsKey } from './storageKeys';
 import {
   type ConsoleNotification,
   type NotificationsContextValue,
+  type NotificationLink,
   type NotifyInput,
   type Toast,
   NotificationsContext,
@@ -61,18 +62,27 @@ type Props = {
    * and when it changes the previous user's leave the tab.
    */
   owner?: string;
+  normalizeAction?: (action: NotificationLink) => NotificationLink;
   /** For tests. */
   now?: () => number;
 };
 
-export const NotificationsProvider: React.FC<Props> = ({ children, storage, owner, now = Date.now }) => {
+export const NotificationsProvider: React.FC<Props> = ({
+  children,
+  storage,
+  owner,
+  normalizeAction,
+  now = Date.now,
+}) => {
   const [notifications, setNotifications] = useState<ConsoleNotification[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   // The user whose list this is. A first user takes on what was raised before it was known; another
   // user replaces the list, and the previous user's stored one is removed.
   const [loadedFor, setLoadedFor] = useState<string>();
   if (owner !== undefined && owner !== loadedFor) {
-    const restored = readRecords(storage, notificationsKey(owner), isNotification(now()));
+    const restored = readRecords(storage, notificationsKey(owner), isNotification(now())).map((entry) =>
+      normalizeAction && entry.actions ? { ...entry, actions: entry.actions.map(normalizeAction) } : entry,
+    );
     setLoadedFor(owner);
     if (loadedFor === undefined) {
       setNotifications((prev) => [...prev, ...restored.filter((r) => !prev.some((n) => n.id === r.id))]);
@@ -103,7 +113,7 @@ export const NotificationsProvider: React.FC<Props> = ({ children, storage, owne
         variant,
         title,
         ...(message ? { message } : {}),
-        ...(actions?.length ? { actions } : {}),
+        ...(actions?.length ? { actions: normalizeAction ? actions.map(normalizeAction) : actions } : {}),
         timestamp: now(),
         read,
       };
@@ -122,7 +132,7 @@ export const NotificationsProvider: React.FC<Props> = ({ children, storage, owne
       setToasts((prev) => [...prev.filter((t) => t.id !== id), page ? { id, page } : { id }]);
       return id;
     },
-    [now, storage],
+    [normalizeAction, now, storage],
   );
   const dismissToast = useCallback((id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
   const markRead = useCallback(
