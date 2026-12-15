@@ -15,3 +15,5 @@ export const SubscriptionWriteTransportContext = createContext<Transport | undef
 export const useSubscriptionWriteTransport = () => useContext(SubscriptionWriteTransportContext);
 
 export const FULFILLMENT_SUBSCRIPTION_CATALOG_KEY = ['ai-grid', 'all-subscription-pages'] as const;
+
+export const mixedModelDeletionReason = 'Model deletion requires Models and Subscriptions to use the same service.';

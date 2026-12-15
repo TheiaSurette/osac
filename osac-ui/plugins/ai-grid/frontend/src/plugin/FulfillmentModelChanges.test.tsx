@@ -59,6 +59,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
         return Response.json({ items: [{ id: 'public-target', status: { aiGridMember: true } }] });
       case `${modelsRpc}/List`:
         return Response.json(deleted ? { items: [], size: 0, total: 0 } : { items: [model], size: 1, total: 1 });
+      case `${prefix}/ai_grid.v1.Models/Get`:
       case `${modelsRpc}/Get`:
         expect(JSON.parse(searchParams.get('message') ?? (await new Response(init?.body).text()))).toEqual({ id });
         return deleted ? Response.json({ code: 'not_found' }, { status: 404 }) : Response.json({ object: model });
@@ -288,4 +289,20 @@ it('reports a public deletion refusal without sending the mutation to provider',
   expect(await within(dialog).findByText('Deleting this model is denied')).toBeVisible();
   expect(deletions).toEqual([{ id, resourceVersion: 7 }]);
   expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
+});
+
+it.each([
+  ['provider', 'fulfillment'],
+  ['fulfillment', 'provider'],
+])('blocks model deletion when Models and Subscriptions use %s and %s', async (models, subscriptions) => {
+  const user = userEvent.setup();
+  const { requests } = setup(`${base}/view/${id}`, { routing: JSON.stringify({ models, subscriptions }) });
+  await user.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+  expect(screen.getByRole('menuitem', { name: 'Edit' })).not.toHaveAttribute('aria-disabled', 'true');
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  const confirmation = await screen.findByRole('dialog', { name: 'Delete model?' });
+  expect(within(confirmation).getByRole('button', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true');
+  expect(within(confirmation).queryByRole('textbox')).not.toBeInTheDocument();
+  await user.click(within(confirmation).getByRole('button', { name: 'Delete' }));
+  expect(requests.some((path) => path.endsWith('.Models/Delete'))).toBe(false);
 });

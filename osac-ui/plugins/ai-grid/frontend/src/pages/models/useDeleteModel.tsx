@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Stack } from '@patternfly/react-core';
 import { ServiceError } from '../../api/ConsoleService';
+import { useSharedCatalogSource, mixedModelDeletionReason } from '../subscriptions/subscriptionReadTransport';
 import { DeleteModal } from '../../components/DeleteModal';
 import { ReferencingSubscriptions } from './ModelReferences';
 import { titleOf, type ModelView } from './modelView';
@@ -26,6 +27,7 @@ export const useDeleteModel = ({
   onDeleted: () => void;
 }): [(model: ModelView) => void, React.ReactNode] => {
   const writes = useModelWrites();
+  const sharedCatalog = useSharedCatalogSource();
   const [selected, setSelected] = useState<ModelView>();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<Error>();
@@ -39,8 +41,13 @@ export const useDeleteModel = ({
     setInUse(false);
   };
 
+  const disabledReason = sharedCatalog
+    ? inUse
+      ? 'Remove this model from its subscriptions first.'
+      : undefined
+    : mixedModelDeletionReason;
   const remove = async () => {
-    if (!selected || deleting) return;
+    if (!selected || deleting || disabledReason) return;
     setDeleting(true);
     setError(undefined);
     setReloadError(undefined);
@@ -82,9 +89,9 @@ export const useDeleteModel = ({
       testId="delete-deployment-modal"
       // Only a guide: while the subscriptions load, or if they fail to, Delete stays enabled. The
       // backend refuses to delete a model a subscription uses, and stays the authority.
-      disabledReason={inUse ? 'Remove this model from its subscriptions first.' : undefined}
+      disabledReason={disabledReason}
       // Nothing to type while subscriptions use the model: Delete can't go ahead until they don't.
-      hideTypedName={inUse}
+      hideTypedName={!!disabledReason}
     >
       <Stack hasGutter>
         <p>
