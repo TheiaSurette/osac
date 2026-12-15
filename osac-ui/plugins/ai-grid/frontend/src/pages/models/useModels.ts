@@ -2,7 +2,7 @@
 // BFF's relay), and Subscriptions/List for the subscriptions that use a model. Reads poll as the
 // Clusters pages do (useClusters.ts); writes are sent from the app root (useBackgroundWrites), which
 // refetches every Models query once they land.
-import { useEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { callUnaryMethod, useQuery, useTransport } from '@connectrpc/connect-query';
 import { Code, ConnectError, type Transport } from '@connectrpc/connect';
 import {
@@ -142,8 +142,8 @@ export const useModelWrites = (): ModelWrites => {
   const fulfillment = useModelWriteTransport();
   const fulfillmentReads = useModelReadTransport();
   const { submitWrite } = useBackgroundWrites();
-  const pendingPlacementCheck = useRef<AbortController>(undefined);
-  useEffect(() => () => pendingPlacementCheck.current?.abort(), [fulfillment]);
+  const pendingPublicSave = useRef<AbortController>(undefined);
+  useLayoutEffect(() => () => pendingPublicSave.current?.abort(), [fulfillment]);
   return useMemo(() => {
     const call = async <T>(fn: () => Promise<T>) => {
       try {
@@ -152,13 +152,16 @@ export const useModelWrites = (): ModelWrites => {
         throw toServiceError(err);
       }
     };
-    const checkPlacement = async (service: Transport, clusters: string[]) => {
-      if (!clusters.length) throw new ConnectError('Select at least one cluster.', Code.InvalidArgument);
+    const beginPublicSave = () => {
+      pendingPublicSave.current?.abort();
       const controller = new AbortController();
-      pendingPlacementCheck.current?.abort();
-      pendingPlacementCheck.current = controller;
-      const eligible = await loadFulfillmentPlacementClusters(service, controller.signal);
-      controller.signal.throwIfAborted();
+      pendingPublicSave.current = controller;
+      return controller.signal;
+    };
+    const checkPlacement = async (service: Transport, clusters: string[], signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (!clusters.length) throw new ConnectError('Select at least one cluster.', Code.InvalidArgument);
+      const eligible = await loadFulfillmentPlacementClusters(service, signal);
       const removed = clusters.filter((name) => !eligible.includes(name));
       if (removed.length) {
         throw new ConnectError(
@@ -171,9 +174,11 @@ export const useModelWrites = (): ModelWrites => {
       createModel: (input, draft) => {
         if (fulfillment) {
           return call(async () => {
+            const signal = beginPublicSave();
             const request = fulfillmentCreateRequestOf(input);
             const expected = await sentFulfillmentModelFields(request.object);
-            await checkPlacement(fulfillment, input.clusters);
+            await checkPlacement(fulfillment, input.clusters, signal);
+            signal.throwIfAborted();
             return submitWrite(
               {
                 origin: 'fulfillment',
@@ -225,6 +230,7 @@ export const useModelWrites = (): ModelWrites => {
                 Code.FailedPrecondition,
               );
             }
+            const signal = beginPublicSave();
             const { object } = request;
             const { spec } = object;
             // Fulfillment replaces spec.model as a whole, including an explicitly set serving name.
@@ -235,7 +241,8 @@ export const useModelWrites = (): ModelWrites => {
                 }
               : request;
             const expected = await sentFulfillmentModelFields(publicRequest.object, publicRequest.updateMask?.paths);
-            if (spec.placement) await checkPlacement(fulfillment, input.clusters);
+            if (spec.placement) await checkPlacement(fulfillment, input.clusters, signal);
+            signal.throwIfAborted();
             return submitWrite(
               {
                 origin: 'fulfillment',
