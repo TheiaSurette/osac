@@ -1,6 +1,6 @@
 import { Code, ConnectError, type Interceptor } from '@connectrpc/connect';
-import { z } from 'zod';
 import { unconfirmedWriteBlock, type WriteSubject } from '../notifications/writeText';
+import { z } from '../validation/zod';
 
 const service = z.enum(['provider', 'fulfillment']).default('provider');
 const resourceGroup = z.enum(['tenants', 'models', 'subscriptions', 'clusters']);

@@ -234,6 +234,7 @@ it('reconciles a provider operation and rolls back a paused Models switch before
 });
 
 it('keeps writes blocked after an operator cannot verify a pending outcome at its origin', async () => {
+  apiRouting = undefined;
   const provider = `${consolePrefix}/ai_grid.v1.Models`;
   let deny = true;
   window.sessionStorage.setItem(
@@ -262,7 +263,6 @@ it('keeps writes blocked after an operator cannot verify a pending outcome at it
       return Response.json({ object: { id: 'widget', metadata: { name: 'widget', version: 17 } } });
     }
     if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [] });
-    if (path === clustersList) return Response.json({ items: [] });
     return unexpectedRequest(path);
   });
   await waitFor(() => {
