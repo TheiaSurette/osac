@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMatch } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { BackendProvider } from '../api/connect/BackendProvider';
@@ -9,32 +9,29 @@ import { NotificationsProvider } from '../notifications/NotificationsProvider';
 import { NotificationWatcherProvider } from '../notifications/NotificationWatcherProvider';
 import { browserStorage } from '../utilities/signInAgain';
 import type { WriteSubject } from '../notifications/writeText';
-import { type ApiRouting, groupForWrite, parseApiRouting, writesArePaused } from './apiRouting';
+import { groupForWrite, writesArePaused } from './apiRouting';
 import { PluginConfigProvider } from './PluginConfigProvider';
 import { PluginNotifications } from './PluginNotifications';
 import { PLUGIN_API_PREFIX, pluginConsoleService } from './pluginConsoleService';
 import { AI_GRID_PATH, pluginActionPath, storedPluginActionPath } from './pluginPaths';
+import { usePluginRouting } from './pluginRoutingContext';
 
 type State = Pick<ConsoleSession, 'user' | 'userLoaded' | 'userError'>;
 
 const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid: boolean }>) => {
-  const { user, config, configError } = useConsoleSession();
+  const { user } = useConsoleSession();
   const owner = user?.isProviderAdmin ? user.username : undefined;
-  const routing = useRef<ApiRouting>(undefined);
-  useEffect(() => {
-    routing.current = undefined;
-    if (!config || configError) return;
-    try {
-      routing.current = parseApiRouting(config.apiRouting);
-    } catch {
-      // ConfiguredRoutes displays the validation error and prevents API writes.
-    }
-  }, [config, configError]);
+  const routing = usePluginRouting();
+  const currentRouting = useRef(routing);
+  useLayoutEffect(() => {
+    currentRouting.current = routing;
+  }, [routing]);
   const recoveryPolicy = useMemo(
     () => ({
       canReplayCreate: (subject: WriteSubject) => {
         const group = groupForWrite[subject];
-        return routing.current?.[group] === 'provider' && !writesArePaused(routing.current, group);
+        const policy = currentRouting.current;
+        return policy?.[group] === 'provider' && !writesArePaused(policy, group);
       },
     }),
     [],

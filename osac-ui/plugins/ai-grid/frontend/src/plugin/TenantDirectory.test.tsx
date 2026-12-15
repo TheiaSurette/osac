@@ -27,7 +27,7 @@ const setup = (
     if (parsed.pathname === `${prefix}/api/v1/user`) {
       return Response.json({ data: { username: 'test-admin', groups: [], isProviderAdmin: true } });
     }
-    if (parsed.pathname === `${prefix}/api/v1/config`) {
+    if (parsed.pathname === `${prefix}/api/v1/provider-config`) {
       return Response.json({ data: { fakeBackend: true, apiRouting: JSON.stringify(routing) } });
     }
     if (parsed.pathname === `${prefix}/ai_grid.v1.Models/List`) return Response.json({ items: [] });

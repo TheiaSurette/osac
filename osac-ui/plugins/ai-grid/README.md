@@ -50,8 +50,8 @@ from the remote origin in its content security policy.
 ## Select API sources at runtime
 
 `console.plugin.apiRouting` in the chart sets the BFF's `AI_GRID_API_ROUTING`
-JSON environment variable. It is served through the plugin's existing
-`/api/v1/config` endpoint. Deploy the updated BFF configuration and reload the
+JSON environment variable. It is served through the provider-admin-only
+`/api/v1/provider-config` endpoint. Deploy the updated BFF configuration and reload the
 plugin to apply it immediately. The plugin also checks while open and on
 returning to the tab.
 

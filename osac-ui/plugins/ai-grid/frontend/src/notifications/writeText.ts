@@ -132,6 +132,9 @@ export const listOf = (items: string[]) =>
 /** The model's clusters in words, or "its clusters" when the write doesn't name them. */
 const clustersOf = (t: WriteTarget) => (t.clusters?.length ? listOf(t.clusters) : 'its clusters');
 
+export const unconfirmedWriteBlock = (subject: WriteSubject) =>
+  `An earlier operation must be reconciled before writing to ${subjects[subject].list.toLowerCase()}.`;
+
 /** What the write does, as a title: "model Granite", "changes to model Granite". */
 const thing = (t: WriteTarget) =>
   t.op === 'update' ? `changes to ${subjects[t.subject].object} ${t.name}` : `${subjects[t.subject].object} ${t.name}`;
