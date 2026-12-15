@@ -9,7 +9,7 @@
 // left. The watches are kept in the tab's session storage under the signed-in user, so a reload
 // resumes them; they are never shared with another tab, user or admin.
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { Code, ConnectError } from '@connectrpc/connect';
+import { Code, ConnectError, type Transport } from '@connectrpc/connect';
 import { createConnectQueryKey, createQueryOptions, useTransport } from '@connectrpc/connect-query';
 import { isCancelledError, useQueryClient } from '@tanstack/react-query';
 import { describeError } from '../api/connect/errors';
@@ -23,6 +23,7 @@ import { Subscriptions, SubscriptionsCreateRequestSchema } from '../gen/ai_grid/
 import { create as createSubscription } from '../gen/ai_grid/v1/subscriptions_service-Subscriptions_connectquery';
 import { get as getSubscription } from '../gen/ai_grid/v1/subscriptions_service-Subscriptions_connectquery';
 import { noteUserAction } from '../pages/clusters/useClusters';
+import { get as getFulfillmentModel } from '../gen-fulfillment/osac/public/v1/models_service-Models_connectquery';
 import { Models as FulfillmentModels } from '../gen-fulfillment/osac/public/v1/models_service_pb';
 import { FULFILLMENT_MODEL_CATALOG_KEY } from '../pages/models/modelReadTransport';
 import { toModelView } from '../pages/models/modelView';
@@ -30,11 +31,19 @@ import { readyConditionOf } from '../pages/subscriptions/subscriptionText';
 import type { GetStorage } from '../utilities/signInAgain';
 import { isObject, readRecords, removeRecords, writeRecords } from './sessionRecords';
 import { draftsKey, watchesKey } from './storageKeys';
-import { isUnknownOutcome } from './unknownOutcome';
+import { isUnknownFulfillmentOutcome, isUnknownOutcome } from './unknownOutcome';
 import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } from './useBackgroundWrites';
 import { useNotifications } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
-import { modelFields, subscriptionFields } from './writeFields';
+import {
+  acceptedModelNotice,
+  acceptedModelStage,
+  evaluateFulfillmentModel,
+  modelNoticeAtOrigin,
+  unverifiedModelNotice,
+  type FulfillmentModelStage,
+} from './fulfillmentModelWatch';
+import { fulfillmentModelFields, modelFields, subscriptionFields } from './writeFields';
 import {
   failedText,
   pendingText,
@@ -96,7 +105,7 @@ const defaultFormWait = (signal: AbortSignal) =>
  */
 type WatchRecord = WriteTarget & {
   key: string;
-  stage: 'sent' | 'readback' | 'ready' | 'changes';
+  stage: 'sent' | FulfillmentModelStage;
   since: number;
   notificationId?: string;
   unconfirmed?: boolean;
@@ -133,6 +142,7 @@ const landedAs = (target: WriteTarget, id: string | undefined): WriteTarget =>
 /** The write a record follows, without the record's own bookkeeping. */
 const targetOf = ({
   origin,
+  initialStatus,
   subject,
   op,
   id,
@@ -145,6 +155,7 @@ const targetOf = ({
   resend,
 }: WatchRecord): WriteTarget => ({
   origin: origin ?? 'provider',
+  ...(initialStatus === undefined ? {} : { initialStatus }),
   subject,
   op,
   id,
@@ -177,6 +188,7 @@ const isRecord = (value: unknown): value is WatchRecord =>
   typeof value.since === 'number' &&
   Number.isFinite(value.since) &&
   (value.version === undefined || typeof value.version === 'number') &&
+  (value.initialStatus === undefined || typeof value.initialStatus === 'string') &&
   (value.expected === undefined || isFields(value.expected)) &&
   (value.notificationId === undefined || typeof value.notificationId === 'string') &&
   (value.unconfirmed === undefined || typeof value.unconfirmed === 'boolean') &&
@@ -202,7 +214,14 @@ const isRecord = (value: unknown): value is WatchRecord =>
   (value.clusters === undefined ||
     (Array.isArray(value.clusters) && value.clusters.every((c) => typeof c === 'string'))) &&
   (value.role === undefined || value.role === 'ingress' || value.role === 'inference' || value.role === 'combined') &&
-  (value.stage === 'sent' || value.stage === 'readback' || value.stage === 'ready' || value.stage === 'changes') &&
+  (value.stage === 'sent' ||
+    value.stage === 'readback' ||
+    value.stage === 'ready' ||
+    value.stage === 'changes' ||
+    (value.stage === 'deleting' &&
+      value.origin === 'fulfillment' &&
+      value.subject === 'model' &&
+      value.op === 'delete')) &&
   // A Git write's, or a cluster's: the page sends a cluster's write itself, so its only stage is
   // the status watch that follows it (followWrite).
   ((value.subject === 'model' || value.subject === 'subscription') &&
@@ -251,6 +270,7 @@ type Props = {
    * and when it changes the previous user's watches stop and leave the tab.
    */
   owner?: string;
+  fulfillmentModelTransport?: Transport;
   recoveryPolicy?: { canReplayCreate: (subject: WriteSubject) => boolean };
   /** Resolves when the form has waited long enough (FORM_WAIT_MS); a test ends it itself. */
   formWait?: (signal: AbortSignal) => Promise<void>;
@@ -263,6 +283,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   storage,
   owner,
   recoveryPolicy,
+  fulfillmentModelTransport,
   formWait = defaultFormWait,
   now = Date.now,
 }) => {
@@ -390,6 +411,115 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   );
 
   const { startWatch, landed } = useMemo(() => {
+    function refreshFulfillmentModels() {
+      void queryClient.invalidateQueries({ queryKey: FULFILLMENT_MODEL_CATALOG_KEY });
+      void queryClient.invalidateQueries({
+        queryKey: createConnectQueryKey({ schema: FulfillmentModels, cardinality: undefined }),
+      });
+    }
+
+    function retireEarlierModelWatches(target: WriteTarget, keepKey?: string) {
+      const earlier = records.current.filter(
+        (record) =>
+          record.origin === 'fulfillment' &&
+          record.subject === 'model' &&
+          record.id === target.id &&
+          record.key !== keepKey,
+      );
+      for (const record of earlier) {
+        unregisterNotification(record.key);
+        registered.current.delete(record.key);
+        drop(record.key);
+      }
+      return earlier.at(-1)?.notificationId;
+    }
+
+    function startFulfillmentModelWatch(record: WatchRecord) {
+      const target = targetOf(record);
+      const id = record.notificationId ?? outcomeId(record);
+      const publicTransport = fulfillmentModelTransport;
+      if (!publicTransport) {
+        notify({
+          id,
+          ...modelNoticeAtOrigin(
+            unverifiedModelNotice(target, 'Fulfillment is unavailable for verification.'),
+            'fulfillment',
+          ),
+        });
+        return;
+      }
+      let current = { ...record, notificationId: id };
+      registered.current.add(record.key);
+      registerNotification({
+        id: record.key,
+        callbackDelay: READBACK_POLL_MS,
+        callback: async (signal) => {
+          const decision = await evaluateFulfillmentModel(
+            target,
+            current.stage === 'sent' ? 'readback' : current.stage,
+            current.since,
+            now(),
+            async () => {
+              try {
+                const { object } = await callUnaryMethod(
+                  publicTransport,
+                  getFulfillmentModel,
+                  { id: target.id },
+                  { signal },
+                );
+                if (object?.id !== target.id || !object.metadata?.version) {
+                  throw new ConnectError('Fulfillment returned an unexpected model.', Code.DataLoss);
+                }
+                return {
+                  version: object.metadata.version,
+                  deleting: object.metadata.deletionTimestamp !== undefined,
+                  fields:
+                    current.stage === 'readback' && target.expected ? await fulfillmentModelFields(object) : undefined,
+                  model: toModelView(object),
+                };
+              } catch (error) {
+                if (ConnectError.from(error).code === Code.NotFound) return undefined;
+                throw error;
+              }
+            },
+          );
+          if (signal.aborted) return { status: NotificationResponseStatus.STOP };
+
+          if (decision.kind === 'accepted') {
+            retireEarlierModelWatches(target, current.key);
+            const progress = acceptedModelNotice(target);
+            current = {
+              ...current,
+              stage: acceptedModelStage(target),
+              since: now(),
+              unconfirmed: undefined,
+              status: progress.title,
+            };
+            keep(current);
+            notify({ id, ...modelNoticeAtOrigin(progress, 'fulfillment') });
+            refreshFulfillmentModels();
+            return { status: NotificationResponseStatus.REPOLL };
+          }
+          if (decision.kind === 'wait') {
+            if (decision.notice && current.status !== decision.notice.title) {
+              current = { ...current, status: decision.notice.title };
+              keep(current);
+              notify({ id, ...modelNoticeAtOrigin(decision.notice, 'fulfillment') });
+              refreshFulfillmentModels();
+            }
+            return { status: NotificationResponseStatus.REPOLL };
+          }
+
+          notify({ id, ...modelNoticeAtOrigin(decision.notice, 'fulfillment') });
+          registered.current.delete(current.key);
+          refreshFulfillmentModels();
+          if (decision.kind === 'hold') keep({ ...current, unconfirmed: true });
+          else drop(current.key);
+          return { status: NotificationResponseStatus.STOP };
+        },
+      });
+    }
+
     /**
      * A watch registered with the watcher; a final answer drops its record, unless the console
      * unmounted meanwhile (a reload), which leaves it for the next page to resume.
@@ -397,6 +527,10 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
     function startWatchFn(record: WatchRecord) {
       keep({ ...record, origin: record.origin ?? 'provider' });
       if (record.origin === 'fulfillment') {
+        if (record.subject === 'model') {
+          startFulfillmentModelWatch(record);
+          return;
+        }
         notify({
           id: record.notificationId ?? outcomeId(record),
           variant: 'warning',
@@ -565,15 +699,33 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
      * running one alone: it changes neither what the hub installs nor the name (clusters can't be
      * renamed).
      */
-    function landedFn(target: WriteTarget) {
+    function landedFn(target: WriteTarget, notificationId?: string, noOp = false) {
       // The user's write landed: the pages poll what it changes fast again (useLoadOptions).
       noteUserAction();
       if (target.origin === 'fulfillment') {
         if (target.subject === 'model') {
-          void queryClient.invalidateQueries({ queryKey: FULFILLMENT_MODEL_CATALOG_KEY });
-          void queryClient.invalidateQueries({
-            queryKey: createConnectQueryKey({ schema: FulfillmentModels, cardinality: undefined }),
-          });
+          refreshFulfillmentModels();
+          if (noOp) {
+            notify({
+              id: notificationId,
+              variant: 'success',
+              title: `No changes were needed for model ${target.name}`,
+            });
+            return;
+          }
+          // A newer acknowledged operation supersedes the progress watch for the same object.
+          const previousNotificationId = retireEarlierModelWatches(target);
+          const progress = acceptedModelNotice(target);
+          const record: WatchRecord = {
+            ...target,
+            key: newKey(),
+            stage: acceptedModelStage(target),
+            since: now(),
+            status: progress.title,
+          };
+          const id = notificationId ?? previousNotificationId ?? outcomeId(record);
+          notify({ id, read: true, ...modelNoticeAtOrigin(progress, 'fulfillment') });
+          startWatchFn({ ...record, notificationId: id });
         }
         return;
       }
@@ -622,6 +774,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
     unregisterNotification,
     queryClient,
     recoveryPolicy,
+    fulfillmentModelTransport,
   ]);
 
   // Storage is read once per user: when the user is first known (a reload resumes that user's
@@ -672,18 +825,21 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           record.subject === subject &&
           (record.stage === 'sent' ||
             record.stage === 'readback' ||
+            record.stage === 'deleting' ||
             record.unconfirmed ||
-            record.origin === 'fulfillment'),
+            (record.origin === 'fulfillment' && record.subject !== 'model')),
       ),
     [],
   );
 
   const submitWrite = useCallback<BackgroundWritesValue['submitWrite']>(
-    async ({ draft, ...target }, send, idOf) => {
+    async ({ draft, ...target }, send, idOf, versionOf) => {
       const origin = target.origin ?? 'provider';
       if ((recoveryPolicy || origin === 'fulfillment') && hasUnconfirmedWrite(target.subject)) {
         throw new ConnectError(unconfirmedWriteBlock(target.subject), Code.FailedPrecondition);
       }
+      const publicModel = origin === 'fulfillment' && target.subject === 'model';
+      const uncertain = publicModel ? isUnknownFulfillmentOutcome : isUnknownOutcome;
       const sentAt = now();
       const key = newKey();
       const started = generation.current;
@@ -691,7 +847,8 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
       inFlight.current.add(key);
       keep({ ...target, origin, key, stage: 'sent', since: sentAt });
       const answer = send().then(
-        (response) => ({ ok: true, landed: landedAs(target, idOf?.(response)) }) as const,
+        (response) =>
+          ({ ok: true, landed: landedAs(target, idOf?.(response)), version: versionOf?.(response) }) as const,
         (error: unknown) => ({ ok: false, error }) as const,
       );
       const waited = new AbortController();
@@ -701,18 +858,29 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
       // The page is gone (its record is read back after the reload), or another user signed in.
       const current = () => mounted.current && started === generation.current;
       const handOver = () => notify({ variant: 'info', ...pendingText(target), read: true });
+      const acknowledged = (result: Extract<Awaited<typeof answer>, { ok: true }>, notificationId?: string) => {
+        const noOp =
+          publicModel && target.op === 'update' && result.version !== undefined && result.version === target.version;
+        if (!publicModel) {
+          notify({
+            id: notificationId,
+            variant: 'success',
+            ...succeededText(result.landed),
+            read: notificationId === undefined,
+          });
+        }
+        drop(key);
+        landed(result.landed, notificationId, noOp);
+      };
 
       if (first) {
         if (!current()) return 'pending';
         inFlight.current.delete(key);
         if (first.ok) {
-          drop(key);
-          // In answer to the user's own click: kept in the drawer as read.
-          notify({ variant: 'success', ...succeededText(first.landed), read: true });
-          landed(first.landed);
+          acknowledged(first);
           return 'done';
         }
-        if ((recoveryPolicy || origin === 'fulfillment') && isUnknownOutcome(first.error)) {
+        if ((recoveryPolicy || origin === 'fulfillment') && uncertain(first.error)) {
           const notificationId = handOver();
           startWatch({ ...target, key, stage: 'readback', since: sentAt, notificationId });
           return 'pending';
@@ -734,10 +902,8 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
         inFlight.current.delete(key);
         if (!current()) return;
         if (result.ok) {
-          drop(key);
-          notify({ id: notificationId, variant: 'success', ...succeededText(result.landed) });
-          landed(result.landed);
-        } else if (isUnknownOutcome(result.error)) {
+          acknowledged(result, notificationId);
+        } else if (uncertain(result.error)) {
           startWatch({ ...target, key, stage: 'readback', since: sentAt, notificationId });
         } else {
           // Refused after the form left: a create keeps what was submitted, so the toast's link
@@ -756,7 +922,15 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           notify({
             id: notificationId,
             variant: 'danger',
-            ...failedText(target, message, draft !== undefined && target.op === 'create' ? key : undefined),
+            ...(publicModel
+              ? modelNoticeAtOrigin(
+                  {
+                    variant: 'danger',
+                    ...failedText(target, message, draft !== undefined && target.op === 'create' ? key : undefined),
+                  },
+                  'fulfillment',
+                )
+              : failedText(target, message, draft !== undefined && target.op === 'create' ? key : undefined)),
           });
         }
       });
