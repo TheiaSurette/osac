@@ -61,6 +61,15 @@ list and details through the OSAC `/api/fulfillment` proxy. The plugin reports
 invalid or unavailable sources and prevents affected API requests. Perses uses
 its own configuration and relay.
 
+To test public Tenant lookups in a development plugin, set `tenants: fulfillment`
+and provide `tenantOrganizationIds` as a one-to-one map from public OSAC tenant
+IDs to provider organization IDs. Use fixture records with independently verified
+IDs. The selector and Monitoring keep provider organization IDs for subscription
+writes and dashboard filters. The console never matches names or domains to infer
+a mapping. Subscription customer links require an authorized public Get for the
+mapped tenant. Production remains on provider Tenants until deployment checks
+verify access, identity mapping, and subscriber inference.
+
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator
 sessions. Check outstanding notifications and reconcile uncertain operations
