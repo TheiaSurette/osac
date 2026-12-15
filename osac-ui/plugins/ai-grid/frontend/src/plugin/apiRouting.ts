@@ -71,8 +71,8 @@ export const parseApiRouting = (config: string | undefined): ApiRouting => {
   }
   const { tenants, models, subscriptions, clusters, tenantOrganizationIds } = result.data;
   if (
-    [subscriptions, clusters].includes('fulfillment') ||
-    ([tenants, models].includes('fulfillment') && !import.meta.env.DEV)
+    clusters === 'fulfillment' ||
+    ([tenants, models, subscriptions].includes('fulfillment') && !import.meta.env.DEV)
   ) {
     throw new Error('The selected Fulfillment APIs are unavailable for this deployment.');
   }

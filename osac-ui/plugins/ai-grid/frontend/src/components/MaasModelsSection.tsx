@@ -5,6 +5,7 @@
 // Only the subscription uses are ported, so the PoC's customization props are dropped. The page
 // words each row (its title, status and limits) from the backend's messages.
 import { Fragment, type Ref } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Button,
   FormGroup,
@@ -31,6 +32,7 @@ export type SubscriptionModelRow = {
   title: string;
   /** The ref's name: the model's id. */
   name: string;
+  link?: string;
   /** The status label's word, and its reason in the tooltip. */
   status: string;
   reason?: string;
@@ -126,7 +128,10 @@ export const MaasModelsSection: React.FC<Props> = ({
           return (
             <Tr key={row.key}>
               <Td dataLabel="Name">
-                <TableRowTitleDescription title={<strong>{row.title}</strong>} subtitle={<code>{row.name}</code>} />
+                <TableRowTitleDescription
+                  title={row.link ? <Link to={row.link}>{row.title}</Link> : <strong>{row.title}</strong>}
+                  subtitle={<code>{row.name}</code>}
+                />
               </Td>
               <Td dataLabel="Status">
                 {row.model ? (

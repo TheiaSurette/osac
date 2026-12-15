@@ -4,6 +4,7 @@
 // (useClusters.ts); writes are sent from the app root (useBackgroundWrites), which refetches every
 // Subscriptions query once they land.
 import { useMemo } from 'react';
+import { skipToken } from '@tanstack/react-query';
 import { create as createMessage, toJsonString, type MessageInitShape } from '@bufbuild/protobuf';
 import { callUnaryMethod, useQuery, useTransport } from '@connectrpc/connect-query';
 import { useBackgroundWrites } from '../../notifications/useBackgroundWrites';
@@ -25,6 +26,8 @@ import {
 import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters';
 import { displayNameOf } from '../models/modelView';
 import { changingSubscriptionInfoOf, changingSubscriptionOf } from './subscriptionText';
+import { useSubscriptionReadTransport } from './subscriptionReadTransport';
+import { useFulfillmentSubscription, useFulfillmentSubscriptionList } from './useFulfillmentSubscriptionReads';
 
 const subscriptionItems = (answer: SubscriptionsListResponse | undefined) => answer?.items ?? [];
 const subscriptionInfo = (answer: SubscriptionsGetResponse | undefined) => (answer?.object ? answer : undefined);
@@ -34,8 +37,15 @@ const anyUnsettled = (answer: SubscriptionsListResponse) =>
   answer.items.map(changingSubscriptionOf).filter(Boolean).join('\n') || undefined;
 
 /** Every subscription, from Subscriptions/List. */
-export const useSubscriptionList = (): Loaded<Subscription[]> =>
-  useLoaded(useQuery(list, {}, useLoadOptions(anyUnsettled)), subscriptionItems);
+export const useSubscriptionList = (): Loaded<Subscription[]> => {
+  const transport = useSubscriptionReadTransport();
+  const provider = useLoaded(
+    useQuery(list, transport ? skipToken : {}, useLoadOptions(anyUnsettled)),
+    subscriptionItems,
+  );
+  const fulfillment = useFulfillmentSubscriptionList(transport);
+  return transport ? fulfillment : provider;
+};
 
 export { useModelsByIds } from '../models/useModels';
 
@@ -50,8 +60,12 @@ export const useSubscription = (
   id: string,
   { poll = false }: { poll?: boolean } = {},
 ): Loaded<SubscriptionsGetResponse | undefined> => {
-  const options = useLoadOptions(changingSubscriptionInfoOf, false);
-  return useLoaded(useQuery(get, { id }, poll ? options : { retry: false, refetchInterval: false }), subscriptionInfo);
+  const polling = useLoadOptions(changingSubscriptionInfoOf, false);
+  const options = poll ? polling : ({ retry: false, refetchInterval: false } as const);
+  const transport = useSubscriptionReadTransport();
+  const provider = useLoaded(useQuery(get, transport ? skipToken : { id }, options), subscriptionInfo);
+  const fulfillment = useFulfillmentSubscription(transport, id, options);
+  return transport ? fulfillment : provider;
 };
 
 /**
