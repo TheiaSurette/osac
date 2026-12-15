@@ -30,7 +30,6 @@ import {
   toTokenLimits,
 } from './subscriptionText';
 import { displayNameOf } from '../models/modelView';
-import { modelPath } from '../models/modelUtils';
 import { useSubscription } from './useSubscriptions';
 import {
   useSharedCatalogSource,
@@ -88,7 +87,7 @@ export const ViewSubscriptionPage: React.FC = () => {
   const { data: info, loaded, error, refresh } = useSubscription(id, { poll: true });
   const { data: organizations, known: organizationsKnown } = useOrganizationDirectory();
   const { user } = useConsoleSession();
-  const { subscriptionsPath, modelsPath } = useCatalogPages();
+  const { subscriptionsPath, modelViewPath } = useCatalogPages();
   const sharedCatalog = useSharedCatalogSource();
   const fulfillment = !!useSubscriptionReadTransport();
   const writeTransport = useSubscriptionWriteTransport();
@@ -151,7 +150,7 @@ export const ViewSubscriptionPage: React.FC = () => {
               key: refKey(ref),
               title: refTitleOf(ref),
               name: ref.name,
-              ...(sharedCatalog && ref.modelId && { link: modelPath({ id: ref.modelId }, modelsPath) }),
+              ...(sharedCatalog && ref.modelId && { link: modelViewPath(ref.modelId) }),
               ...registrationStatusOf(info.modelRegistrations, ref),
               tokenRateLimits: toTokenLimits(ref.tokenRateLimits),
               unlimited: ref.unlimited,

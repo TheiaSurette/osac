@@ -11,8 +11,6 @@ export const useSharedCatalogSource = () => {
   return !!models === !!subscriptions;
 };
 
-export const mixedModelDeletionReason = 'Model deletion requires Models and Subscriptions to use the same service.';
-
 export const SubscriptionWriteTransportContext = createContext<Transport | undefined>(undefined);
 export const useSubscriptionWriteTransport = () => useContext(SubscriptionWriteTransportContext);
 

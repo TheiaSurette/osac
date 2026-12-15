@@ -179,7 +179,7 @@ it('follows stable model and tenant IDs and displays public subscription readine
   expect(models).toHaveTextContent('120');
   expect(screen.queryByRole('button', { name: 'Actions for Research access' })).not.toBeInTheDocument();
   const granite = within(models).getByRole('link', { name: 'Granite' });
-  expect(granite).toHaveAttribute('href', `${mount}/models/granite`);
+  expect(granite).toHaveAttribute('href', `${mount}/models/view/granite`);
   await user.click(granite);
   expect(await screen.findByRole('heading', { name: 'granite', level: 1 })).toBeVisible();
   await user.click(await screen.findByRole('link', { name: 'Research access' }));
@@ -265,7 +265,7 @@ it.each([
 
     cleanup();
     const modelRequests = setup(
-      `${mount}/models/granite`,
+      `${mount}/models/view/granite`,
       (path) => {
         if (path === `${modelRpc}/Get`)
           return Response.json({ object: { id: 'granite', metadata: { name: 'granite' } } });
