@@ -66,7 +66,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
       case `${modelsRpc}/List`:
         return Response.json(deleted ? { items: [], size: 0, total: 0 } : { items: [model], size: 1, total: 1 });
       case `${prefix}/ai_grid.v1.Models/Get`:
-      case `${modelsRpc}/Get`:
+      case `${modelsRpc}/Get`: {
         expect(JSON.parse(searchParams.get('message') ?? (await new Response(init?.body).text()))).toEqual({ id });
         if (deleted) return Response.json({ code: 'not_found' }, { status: 404 });
         const object = fixture.placementByName
@@ -77,6 +77,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
             }
           : model;
         return Response.json({ object });
+      }
       case `${modelsRpc}/ListPlacementClusters`:
         return Response.json({ clusters: targets });
       case `${subscriptionsRpc}/List`: {
