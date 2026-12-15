@@ -2,7 +2,12 @@
 // object read back holds what this write sent, not merely when it exists or its version moved (the
 // same id or a new version can be someone else's write). Each field is a string, so the expected
 // ones can be kept in the tab's session storage with the watch.
+import { Code, ConnectError } from '@connectrpc/connect';
 import { create, type MessageInitShape } from '@bufbuild/protobuf';
+import {
+  ModelSchema as PublicModelSchema,
+  type Model as PublicModel,
+} from '../gen-fulfillment/osac/public/v1/model_type_pb';
 import { ModelSchema, type Model } from '../gen/ai_grid/v1/model_type_pb';
 import { SubscriptionSchema, type Subscription } from '../gen/ai_grid/v1/subscription_type_pb';
 import { RUNTIME_ARGS_ENV, runtimeArgsOf } from '../pages/models/fields/runtimeArgs';
@@ -20,7 +25,7 @@ const pick = (all: WriteFields, keys: string[]): WriteFields =>
  * A model's fields the console writes: its display name and description, source, presets, image,
  * runtime arguments and the rest of its environment, resources, clusters and replicas.
  */
-export const modelFields = (model: Model): WriteFields => {
+export const modelFields = (model: Model | PublicModel): WriteFields => {
   const annotations = model.metadata?.annotations ?? {};
   const spec = model.spec;
   return {
@@ -65,6 +70,51 @@ export const sentModelFields = (object: MessageInitShape<typeof ModelSchema> | u
     : all;
 };
 
+export const fulfillmentModelFields = async (model: PublicModel, paths?: string[]): Promise<WriteFields> => {
+  if (!globalThis.crypto?.subtle) {
+    throw new ConnectError('Model write verification requires a secure browser connection.', Code.FailedPrecondition);
+  }
+  const fields: WriteFields = {
+    ...modelFields(model),
+    runtime: model.spec?.runtime ?? '',
+    scaling: JSON.stringify(
+      model.spec?.scaling
+        ? [
+            model.spec.scaling.keda,
+            model.spec.scaling.minReplicas,
+            model.spec.scaling.maxReplicas,
+            model.spec.scaling.triggers.map(({ type, metadata }) => [type, entries(metadata)]),
+          ]
+        : null,
+    ),
+  };
+  const maskFields: Record<string, string[]> = {
+    ...modelPathFields,
+    'spec.runtime': ['runtime'],
+    'spec.scaling': ['scaling'],
+  };
+  const expected = paths
+    ? pick(
+        fields,
+        paths.flatMap((path) => maskFields[path] ?? []),
+      )
+    : fields;
+  // Keep fingerprints rather than persisting model environment and trigger metadata.
+  return Object.fromEntries(
+    await Promise.all(
+      Object.entries(expected).map(async ([key, value]) => {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+        return [key, Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')];
+      }),
+    ),
+  );
+};
+
+export const sentFulfillmentModelFields = (
+  object: MessageInitShape<typeof PublicModelSchema> | undefined,
+  paths?: string[],
+) => fulfillmentModelFields(create(PublicModelSchema, object ?? {}), paths);
+
 /**
  * The owner groups as the backend keeps them (qualifiedOwnerGroups, subscriptions_git.go): trimmed,
  * qualified with the organization and read back bare, without repeats.
@@ -97,6 +147,8 @@ export const subscriptionFields = (subscription: Subscription): WriteFields => {
     displayName: annotations[DISPLAY_NAME] ?? '',
     description: annotations[DESCRIPTION] ?? '',
     groups: asSet(bareGroups(spec?.owner?.groups ?? [], spec?.organization?.id ?? '')),
+    users: asSet(spec?.owner?.users ?? []),
+    inferencePriority: spec?.inferencePriority === undefined ? '' : String(spec.inferencePriority),
     organization: spec?.organization?.id ?? '',
     priority: String(spec?.priority ?? 0),
     models: JSON.stringify(models),
@@ -106,7 +158,11 @@ export const subscriptionFields = (subscription: Subscription): WriteFields => {
 /** The fields each path of Subscriptions/Update's mask writes (CreateSubscriptionForm). */
 const subscriptionPathFields: Record<string, string[]> = {
   'metadata.annotations': ['displayName', 'description'],
-  spec: ['groups', 'organization', 'priority', 'models'],
+  spec: ['groups', 'users', 'organization', 'priority', 'models', 'inferencePriority'],
+  'spec.owner': ['groups', 'users'],
+  'spec.priority': ['priority'],
+  'spec.inference_priority': ['inferencePriority'],
+  'spec.model_refs': ['models'],
 };
 
 /** What a Subscriptions/Create (no paths) or Subscriptions/Update (its mask's paths) sent. */
