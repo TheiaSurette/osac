@@ -4,6 +4,7 @@
 // refetches every Models query once they land.
 import { useMemo } from 'react';
 import { callUnaryMethod, useQuery, useTransport } from '@connectrpc/connect-query';
+import { skipToken } from '@tanstack/react-query';
 import { toServiceError } from '../../api/connect/errors';
 import { useBackgroundWrites, type WriteOutcome } from '../../notifications/useBackgroundWrites';
 import { sentModelFields } from '../../notifications/writeFields';
@@ -27,6 +28,8 @@ import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters'
 import type { ModelDraft } from './modelDraft';
 import { createRequestOf, updateRequestOf, type ModelInput } from './modelRequests';
 import { changingOf, titleOf, toModelView, type ModelView } from './modelView';
+import { useModelReadTransport } from './modelReadTransport';
+import { useFulfillmentModel, useFulfillmentModelList } from './useFulfillmentModelReads';
 
 const modelViews = (answer: ModelsListResponse | undefined) => answer?.items.map(toModelView) ?? [];
 const modelView = (answer: ModelsGetResponse | undefined) => answer?.object && toModelView(answer.object);
@@ -41,19 +44,40 @@ const unsettledModel = (answer: ModelsGetResponse) => {
   return model && changingOf(model);
 };
 
+const useModelsMatching = (filter: { filter?: string } | typeof skipToken = {}): Loaded<ModelView[]> => {
+  const transport = useModelReadTransport();
+  const provider = useLoaded(useQuery(list, transport ? skipToken : filter, useLoadOptions(anyUnsettled)), modelViews);
+  const fulfillment = useFulfillmentModelList(transport, filter);
+  const models = transport ? fulfillment : provider;
+  return filter === skipToken ? { ...models, loaded: true } : models;
+};
+
 /** Every model, from Models/List. */
-export const useModelList = (): Loaded<ModelView[]> =>
-  useLoaded(useQuery(list, {}, useLoadOptions(anyUnsettled)), modelViews);
+export const useModelList = (): Loaded<ModelView[]> => useModelsMatching();
+
+/** Models referenced by the subscriptions on screen. IDs must be DNS labels. */
+export const useModelsByIds = (ids: string[]): Loaded<ModelView[]> => {
+  const validIds = [...new Set(ids.filter((id) => /^[a-z0-9-]+$/.test(id)))].sort();
+  return useModelsMatching(
+    validIds.length ? { filter: `this.id in [${validIds.map((id) => `"${id}"`).join(', ')}]` } : skipToken,
+  );
+};
 
 /**
  * One model from Models/Get. `poll: false` loads it once, as the edit page does, so the wizard starts
  * from the version the user saw.
  */
 export const useModel = (id: string, { poll = true }: { poll?: boolean } = {}): Loaded<ModelView | undefined> => {
+  const transport = useModelReadTransport();
   const options = useLoadOptions(unsettledModel);
   // The edit page passes poll: false on purpose: its wizard holds the snapshot it started from
   // (ModelEditPage), and a save is checked against that version.
-  return useLoaded(useQuery(get, { id }, poll ? options : { retry: false, refetchInterval: false }), modelView);
+  const provider = useLoaded(
+    useQuery(get, transport ? skipToken : { id }, poll ? options : { retry: false, refetchInterval: false }),
+    modelView,
+  );
+  const fulfillment = useFulfillmentModel(transport, id, { poll });
+  return transport ? fulfillment : provider;
 };
 
 /**
