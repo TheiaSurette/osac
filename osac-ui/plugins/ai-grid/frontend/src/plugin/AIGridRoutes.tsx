@@ -15,7 +15,7 @@ import { useConsoleSession } from '../context/useConsoleSession';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
-import { type ApiRouting, guardApiRouting } from './apiRouting';
+import { type ApiRouting, guardApiRouting, publicSubscriptionsWritable } from './apiRouting';
 import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { AI_GRID_PATH } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
@@ -131,7 +131,9 @@ const ConfiguredRoutes = () => {
   }
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
   const fulfillmentModelsEnabled = routing.models === 'fulfillment';
-  const subscriptionWritesUnavailable = routing.subscriptions === 'fulfillment' || fulfillmentModelsEnabled;
+  const subscriptionWritesUnavailable =
+    routing.models !== routing.subscriptions ||
+    (routing.subscriptions === 'fulfillment' && !publicSubscriptionsWritable(routing));
 
   return (
     <RouteTransports routing={routing} key={JSON.stringify(routing)}>

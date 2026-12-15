@@ -32,6 +32,8 @@ import { isUnknownOutcome } from './unknownOutcome';
 import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } from './useBackgroundWrites';
 import { useNotifications, type NotifyInput } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
+import { Subscriptions as FulfillmentSubscriptions } from '../gen-fulfillment/osac/public/v1/subscriptions_service_pb';
+import { FULFILLMENT_SUBSCRIPTION_CATALOG_KEY } from '../pages/subscriptions/subscriptionReadTransport';
 import { modelFields, subscriptionFields } from './writeFields';
 import {
   failedText,
@@ -234,6 +236,7 @@ const isDraft = (value: unknown): value is WriteDraft =>
   isObject(value) &&
   typeof value.key === 'string' &&
   (value.subject === 'model' || value.subject === 'subscription') &&
+  (value.origin === undefined || value.origin === 'provider' || value.origin === 'fulfillment') &&
   typeof value.error === 'string' &&
   value.values !== undefined;
 
@@ -578,6 +581,13 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
     function landedFn(target: WriteTarget) {
       // The user's write landed: the pages poll what it changes fast again (useLoadOptions).
       noteUserAction();
+      if (target.origin === 'fulfillment' && target.subject === 'subscription') {
+        void queryClient.invalidateQueries({ queryKey: FULFILLMENT_SUBSCRIPTION_CATALOG_KEY });
+        void queryClient.invalidateQueries({
+          queryKey: createConnectQueryKey({ schema: FulfillmentSubscriptions, cardinality: undefined }),
+        });
+        return;
+      }
       refreshFn(target.subject);
       const isCluster = target.subject === 'cluster';
       if (isCluster && target.op === 'update' && !target.role) return;
@@ -681,10 +691,11 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
 
   const submitWrite = useCallback<BackgroundWritesValue['submitWrite']>(
     async ({ draft, ...target }, send, idOf) => {
-      if (target.origin === 'fulfillment') {
+      const origin = target.origin ?? 'provider';
+      if (origin === 'fulfillment' && target.subject !== 'subscription') {
         throw new ConnectError('Fulfillment write recovery is unavailable.', Code.FailedPrecondition);
       }
-      if (recoveryPolicy && hasUnconfirmedWrite(target.subject)) {
+      if ((recoveryPolicy || origin === 'fulfillment') && hasUnconfirmedWrite(target.subject)) {
         throw new ConnectError(unconfirmedWriteBlock(target.subject), Code.FailedPrecondition);
       }
       const sentAt = now();
@@ -692,7 +703,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
       const started = generation.current;
       // Kept before the request goes out: a reload during the form's wait reads the write back.
       inFlight.current.add(key);
-      keep({ ...target, origin: 'provider', key, stage: 'sent', since: sentAt });
+      keep({ ...target, origin, key, stage: 'sent', since: sentAt });
       const answer = send().then(
         (response) => ({ ok: true, landed: landedAs(target, idOf?.(response)) }) as const,
         (error: unknown) => ({ ok: false, error }) as const,
@@ -715,7 +726,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           landed(first.landed);
           return 'done';
         }
-        if (recoveryPolicy && isUnknownOutcome(first.error)) {
+        if ((recoveryPolicy || origin === 'fulfillment') && isUnknownOutcome(first.error)) {
           const notificationId = handOver();
           startWatch({ ...target, key, stage: 'readback', since: sentAt, notificationId });
           return 'pending';
@@ -732,7 +743,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
       // that user's notifications or storage.
       if (!current()) return 'pending';
       const notificationId = handOver();
-      keep({ ...target, origin: 'provider', key, stage: 'sent', since: sentAt, notificationId });
+      keep({ ...target, origin, key, stage: 'sent', since: sentAt, notificationId });
       void answer.then((result) => {
         inFlight.current.delete(key);
         if (!current()) return;
@@ -748,7 +759,13 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           drop(key);
           const message = describeError(result.error).message;
           if (draft !== undefined && target.op === 'create') {
-            keepDraft({ key, subject: target.subject, values: draft, error: message });
+            keepDraft({
+              key,
+              subject: target.subject,
+              ...(origin === 'fulfillment' ? { origin } : {}),
+              values: draft,
+              error: message,
+            });
           }
           notify({
             id: notificationId,

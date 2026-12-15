@@ -12,3 +12,8 @@ export const useSharedCatalogSource = () => {
 };
 
 export const mixedModelDeletionReason = 'Model deletion requires Models and Subscriptions to use the same service.';
+
+export const SubscriptionWriteTransportContext = createContext<Transport | undefined>(undefined);
+export const useSubscriptionWriteTransport = () => useContext(SubscriptionWriteTransportContext);
+
+export const FULFILLMENT_SUBSCRIPTION_CATALOG_KEY = ['ai-grid', 'all-subscription-pages'] as const;

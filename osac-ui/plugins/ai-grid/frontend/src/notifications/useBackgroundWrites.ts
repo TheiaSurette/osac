@@ -1,7 +1,7 @@
 // The background writes' context and hook, in their own module so BackgroundWritesProvider.tsx
 // exports only the provider.
 import { createContext, useContext } from 'react';
-import type { WriteSubject, WriteTarget } from './writeText';
+import type { WriteOrigin, WriteSubject, WriteTarget } from './writeText';
 
 /**
  * How a write ended for the form: `done` when the backend answered within the form's short wait
@@ -17,6 +17,7 @@ export type WriteOutcome = 'done' | 'pending';
 export type WriteDraft = {
   key: string;
   subject: WriteSubject;
+  origin?: WriteOrigin;
   values: unknown;
   error: string;
 };

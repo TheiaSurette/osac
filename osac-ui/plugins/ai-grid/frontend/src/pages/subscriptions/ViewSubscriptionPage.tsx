@@ -32,7 +32,11 @@ import {
 import { displayNameOf } from '../models/modelView';
 import { modelPath } from '../models/modelUtils';
 import { useSubscription } from './useSubscriptions';
-import { useSharedCatalogSource, useSubscriptionReadTransport } from './subscriptionReadTransport';
+import {
+  useSharedCatalogSource,
+  useSubscriptionReadTransport,
+  useSubscriptionWriteTransport,
+} from './subscriptionReadTransport';
 import { OrganizationName } from './OrganizationName';
 import { SubscriptionDetailsSection } from './viewSubscription/SubscriptionDetailsSection';
 import { SubscriptionGroupsSection } from './viewSubscription/SubscriptionGroupsSection';
@@ -84,7 +88,8 @@ export const ViewSubscriptionPage: React.FC = () => {
   const { subscriptionsPath, modelsPath } = useCatalogPages();
   const sharedCatalog = useSharedCatalogSource();
   const fulfillment = !!useSubscriptionReadTransport();
-  const canWrite = !!user?.isProviderAdmin && sharedCatalog && !fulfillment;
+  const writeTransport = useSubscriptionWriteTransport();
+  const canWrite = !!user?.isProviderAdmin && sharedCatalog && (!fulfillment || !!writeTransport);
   const subscription = info?.object;
   const title = subscription ? displayNameOf(subscription) : id;
   const backUrl = getBackUrl(location.state, subscriptionsPath);

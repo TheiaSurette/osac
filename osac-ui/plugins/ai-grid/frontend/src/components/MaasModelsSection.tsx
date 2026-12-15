@@ -8,6 +8,7 @@ import { Fragment, type Ref } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Button,
+  Checkbox,
   FormGroup,
   FormHelperText,
   HelperText,
@@ -50,6 +51,7 @@ type Props = {
   onAddModels?: () => void;
   /** The Add models button, for a form that moves focus to it. */
   addModelsRef?: Ref<HTMLButtonElement>;
+  onToggleUnlimited?: (index: number, unlimited: boolean) => void;
   onEditLimits?: (index: number) => void;
   onRemoveModel?: (index: number) => void;
   validationError?: string;
@@ -66,6 +68,7 @@ export const MaasModelsSection: React.FC<Props> = ({
   onAddModels,
   addModelsRef,
   onEditLimits,
+  onToggleUnlimited,
   onRemoveModel,
   validationError,
 }) => {
@@ -146,7 +149,21 @@ export const MaasModelsSection: React.FC<Props> = ({
                   />
                 )}
               </Td>
-              <Td dataLabel="Token limits">{tokenLimits}</Td>
+              <Td dataLabel="Token limits">
+                {editable && onToggleUnlimited ? (
+                  <Stack>
+                    <Checkbox
+                      id={`unlimited-model-${index}`}
+                      label={`Unlimited access for ${row.title}`}
+                      isChecked={row.unlimited}
+                      onChange={(_event, checked) => onToggleUnlimited(index, checked)}
+                    />
+                    {!row.unlimited && tokenLimits}
+                  </Stack>
+                ) : (
+                  tokenLimits
+                )}
+              </Td>
               {editable && (
                 <Td isActionCell>
                   <Button

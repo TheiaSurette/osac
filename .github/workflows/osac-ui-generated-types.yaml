@@ -80,4 +80,6 @@ jobs:
         run: pnpm run check:fulfillment
 
       - name: Check Fulfillment proxy fixtures
-        run: pnpm test src/plugin/AIGridRoutes.test.tsx src/plugin/FulfillmentSubscriptions.test.tsx
+        run: >-
+          pnpm test src/plugin/AIGridRoutes.test.tsx src/plugin/FulfillmentSubscriptions.test.tsx
+          src/plugin/FulfillmentSubscriptionWrites.test.tsx

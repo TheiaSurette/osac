@@ -31,7 +31,11 @@ import {
   organizationRefOf,
 } from './subscriptionText';
 import { displayNameOf } from '../models/modelView';
-import { useSharedCatalogSource, useSubscriptionReadTransport } from './subscriptionReadTransport';
+import {
+  useSharedCatalogSource,
+  useSubscriptionReadTransport,
+  useSubscriptionWriteTransport,
+} from './subscriptionReadTransport';
 import { useModelsByIds, useSubscriptionList } from './useSubscriptions';
 
 export const SubscriptionsList: React.FC = () => {
@@ -44,7 +48,8 @@ export const SubscriptionsList: React.FC = () => {
   const { user } = useConsoleSession();
   const { subscriptionsPath, showSkeleton = false } = useCatalogPages();
   const fulfillment = !!useSubscriptionReadTransport();
-  const canWrite = !!user?.isProviderAdmin && sharedCatalog && !fulfillment;
+  const writeTransport = useSubscriptionWriteTransport();
+  const canWrite = !!user?.isProviderAdmin && sharedCatalog && (!fulfillment || !!writeTransport);
   const refresh = useCallback(() => {
     void refreshSubscriptions();
     void refreshModels();
