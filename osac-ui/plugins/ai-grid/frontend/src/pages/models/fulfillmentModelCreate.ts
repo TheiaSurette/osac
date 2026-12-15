@@ -12,14 +12,30 @@ import { withRuntimeArgs } from './fields/runtimeArgs';
 import { namedPlacement, requestsOf, type ModelInput } from './modelRequests';
 import { DESCRIPTION, DISPLAY_NAME } from './modelView';
 
+const uniquePlacementNames = (names: string[]) => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  if (duplicates.size > 0) {
+    throw new ConnectError(
+      `Placement requires unique cluster names. The service returned duplicate names for ${[...duplicates].sort().join(', ')}.`,
+      Code.FailedPrecondition,
+    );
+  }
+  return names;
+};
+
 export const loadFulfillmentPlacementClusters = async (transport: Transport, signal?: AbortSignal) => {
   try {
     const { clusters } = await callUnaryMethod(transport, listPlacementClusters, {}, { signal });
-    return clusters;
+    return uniquePlacementNames(clusters);
   } catch (error) {
     if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
     const { locations } = await callUnaryMethod(transport, listLocations, {}, { signal });
-    return locations;
+    return uniquePlacementNames(locations);
   }
 };
 

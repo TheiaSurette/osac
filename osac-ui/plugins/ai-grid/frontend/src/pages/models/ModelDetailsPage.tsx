@@ -22,7 +22,7 @@ import { availabilityOf, rolloutExplanation } from './modelStatusInfo';
 import { titleOf } from './modelView';
 import { useDeleteModel } from './useDeleteModel';
 import { useModel } from './useModels';
-import { useModelReadTransport } from './modelReadTransport';
+import { useModelReadTransport, useModelWriteTransport } from './modelReadTransport';
 import { acceleratorsText, imageNameFor, runtimeImageText } from './modelHardware';
 import { RuntimeImageValue } from './RuntimeImageValue';
 import { useClusterList } from '../clusters/useClusters';
@@ -39,9 +39,10 @@ export const ModelDetailsPage: React.FC = () => {
   const clusters = clusterList.data;
   const { user, config } = useConsoleSession();
   const { modelsPath, modelEditPath, modelMapPath } = useCatalogPages();
-  const readOnly = !!useModelReadTransport();
+  const publicModel = !!useModelReadTransport();
+  const writeTransport = useModelWriteTransport();
   const publicSubscriptions = !!useSubscriptionReadTransport();
-  const canWrite = !!user?.isProviderAdmin && !readOnly;
+  const canWrite = !!user?.isProviderAdmin && (!publicModel || !!writeTransport);
   // A 404 means the deployment is gone, even when an earlier answer is still held (PageStateSection
   // shows the not-found state then).
   const model = error instanceof ServiceError && error.status === 404 ? undefined : loadedModel;
@@ -50,6 +51,18 @@ export const ModelDetailsPage: React.FC = () => {
     onDeleted: () => navigate(modelsPath),
   });
   const title = model ? titleOf(model) : id;
+  const actions = model && canWrite && (
+    <SimpleMenuActions
+      toggleLabel="Actions"
+      ariaLabel={`Actions for ${title}`}
+      testId="model-actions"
+      dropdownItems={[
+        { key: 'edit', label: 'Edit', onClick: () => navigate(modelEditPath(model.id)) },
+        { isSpacer: true },
+        { key: 'delete', label: 'Delete', isDanger: true, onClick: () => confirmDelete(model) },
+      ]}
+    />
+  );
 
   const body = () => {
     if (!model) {
@@ -157,22 +170,13 @@ export const ModelDetailsPage: React.FC = () => {
         title={title}
         status={model && <ModelStatusLabel model={model} />}
         headerAction={
-          readOnly && model ? (
-            <RefreshButton onRefresh={() => void refresh()} isRefreshing={isFetching} />
+          publicModel && model ? (
+            <Flex gap={{ default: 'gapSm' }}>
+              <RefreshButton onRefresh={() => void refresh()} isRefreshing={isFetching} />
+              {actions}
+            </Flex>
           ) : (
-            model &&
-            canWrite && (
-              <SimpleMenuActions
-                toggleLabel="Actions"
-                ariaLabel={`Actions for ${title}`}
-                testId="model-actions"
-                dropdownItems={[
-                  { key: 'edit', label: 'Edit', onClick: () => navigate(modelEditPath(model.id)) },
-                  { isSpacer: true },
-                  { key: 'delete', label: 'Delete', isDanger: true, onClick: () => confirmDelete(model) },
-                ]}
-              />
-            )
+            actions
           )
         }
         breadcrumb={
