@@ -1,8 +1,9 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { type InitialEntry, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
+import { notificationsKey } from '../notifications/storageKeys';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { useNotifications } from '../notifications/useNotifications';
 import AIGridContextProvider from './AIGridContextProvider';
@@ -15,7 +16,7 @@ const consolePrefix = '/api/plugin/ai-grid-provider-console';
 const userPath = `${consolePrefix}/api/v1/user`;
 
 const setup = (
-  path: string,
+  path: InitialEntry,
   isProviderAdmin: boolean,
   reply: (path: string) => Response,
   children?: React.ReactNode,
@@ -70,6 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  sessionStorage.removeItem(notificationsKey('tester'));
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -235,7 +237,7 @@ const RaiseWriteResults = () => {
 };
 
 it('opens notification history from toast overflow and the persistent badge', async () => {
-  setup('/extensions/ai-grid/organizations', true, unexpectedRequest, <RaiseWriteResults />);
+  setup('/extensions/ai-grid/clusters', true, modelReply('deploy'), <RaiseWriteResults />);
   const badge = await screen.findByRole('button', { name: 'AI grid notifications' });
   await userEvent.click(screen.getByRole('button', { name: 'Raise write results' }));
   await userEvent.click(screen.getByRole('button', { name: 'View 1 more notification' }));
@@ -265,11 +267,146 @@ const SaveDeployModel = () => {
 
 it('links a write notification for the model named deploy to its details', async () => {
   vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
-  setup('/extensions/ai-grid/organizations', true, modelReply('deploy'), <SaveDeployModel />);
-  await screen.findByText('Page not found');
+  setup('/extensions/ai-grid/clusters', true, modelReply('deploy'), <SaveDeployModel />);
+  await screen.findByRole('heading', { level: 1, name: 'Grid clusters' });
   await userEvent.click(screen.getByRole('button', { name: 'Save deploy model' }));
 
   await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
   expect(await screen.findByRole('heading', { level: 1, name: 'deploy' })).toBeVisible();
   expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/deploy`);
+});
+
+it.each([
+  ['/models/deploy', 'View model', 'deploy'],
+  ['/extensions/ai-grid/models/widget', 'View model', 'widget'],
+  ['/extensions/ai-grid/models/view/widget', 'Open model', 'widget'],
+])('opens the stored history action %s after reload', async (to, title, id) => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
+  sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'old-write',
+        title: 'Model saved to Git',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: true,
+        actions: [{ title, to: `${to}?tab=deployment#details` }],
+      },
+    ]),
+  );
+  setup('/extensions/ai-grid/clusters', true, modelReply(id));
+  await userEvent.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
+  await userEvent.click(within(history).getByRole('button', { name: title }));
+
+  expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/${id}?tab=deployment#details`);
+});
+
+const subscriptionsUrl = '/extensions/ai-grid/subscriptions';
+const subscriptionViewUrl = `${subscriptionsUrl}/view/engineering`;
+const engineering = {
+  id: 'engineering',
+  metadata: { version: 5 },
+  spec: {
+    owner: { groups: ['engineering'] },
+    organization: { id: 'customer-id' },
+    modelRefs: [{ name: 'granite', modelId: 'granite', tokenRateLimits: [{ limit: '1000', window: '1h' }] }],
+  },
+};
+const subscriptionReply = (path: string) => {
+  if (path === `${consolePrefix}/ai_grid.v1.Models/List`) return Response.json({ items: [{ id: 'granite' }] });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [engineering] });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Get`) return Response.json({ object: engineering });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Update`) return Response.json({ object: engineering });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Delete`) return Response.json({});
+  if (path === `${consolePrefix}/ai_grid.v1.Tenants/List`) {
+    return Response.json({ items: [{ id: 'customer-id', metadata: { name: 'Customer account' } }] });
+  }
+  return unexpectedRequest(path);
+};
+
+it.each([
+  '/organizations',
+  '/clusters',
+  '/extensions/ai-grid/subscriptions/view/other',
+  '//customer.invalid/engineering',
+])('ignores unsupported subscription return destination %s', async (returnTo) => {
+  setup({ pathname: `${subscriptionsUrl}/edit/engineering`, state: { returnTo } }, true, subscriptionReply);
+  await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Subscriptions' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionsUrl);
+});
+
+it.each([subscriptionsUrl, subscriptionViewUrl])('returns to %s on edit cancel or save', async (origin) => {
+  const user = userEvent.setup();
+  const url = `${origin}?show=active#engineering`;
+  setup(url, true, subscriptionReply);
+
+  const edit = async () => {
+    await user.click(await screen.findByRole('button', { name: 'Actions for engineering' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    await screen.findByRole('heading', { level: 1, name: 'Edit engineering' });
+  };
+
+  await edit();
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.getByLabelText('Current path').textContent).toBe(url));
+  await edit();
+  await user.type(await screen.findByRole('textbox', { name: 'Description' }), 'Updated description');
+  const save = screen.getByRole('button', { name: 'Save changes' });
+  expect(save).toBeEnabled();
+  await user.click(save);
+  await waitFor(() => expect(screen.getByLabelText('Current path').textContent).toBe(url));
+  await user.click(await screen.findByRole('button', { name: 'View subscription' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'engineering' })).toBeVisible();
+
+  cleanup();
+  setup(subscriptionsUrl, true, subscriptionReply);
+  await user.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
+  await user.click(within(history).getByRole('button', { name: 'View subscription' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'engineering' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionViewUrl);
+});
+
+it.each(['list', 'details'])('returns to the plugin list after deletion from %s', async (from) => {
+  const user = userEvent.setup();
+  const url = `${subscriptionsUrl}?show=active#engineering`;
+  let removed = false;
+  setup(url, true, (path) => {
+    if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Delete`) removed = true;
+    if (removed && path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [] });
+    return subscriptionReply(path);
+  });
+
+  if (from === 'details') await user.click(await screen.findByRole('link', { name: 'engineering' }));
+  await user.click(await screen.findByRole('button', { name: 'Actions for engineering' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Delete subscription?' });
+  await user.type(within(dialog).getByRole('textbox'), 'engineering');
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+  expect(await screen.findByText('No subscriptions')).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(url);
+});
+
+it('opens a model’s referencing subscription and shows the customer as plain text', async () => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
+  const user = userEvent.setup();
+  setup(`${modelsUrl}/view/granite`, true, (path) =>
+    path.includes('Subscriptions/') || path.includes('Tenants/')
+      ? subscriptionReply(path)
+      : modelReply('granite')(path),
+  );
+
+  await user.click(await screen.findByRole('button', { name: 'Actions for granite' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
+  await user.click(await within(dialog).findByRole('link', { name: 'engineering' }));
+
+  expect(await screen.findByText('Customer account', { exact: true })).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Customer account' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionViewUrl);
 });
