@@ -17,6 +17,8 @@ export type ApiRouting = z.output<typeof apiRouting>;
 type Group = z.output<typeof resourceGroup>;
 type Service = ApiRouting[Group];
 export const groupForWrite = { model: 'models', subscription: 'subscriptions', cluster: 'clusters' } as const;
+export const writesArePaused = (routing: ApiRouting, group: Group) =>
+  routing.writesPaused.includes(group) || (group === 'subscriptions' && routing.models !== routing.subscriptions);
 const writeSubject: Readonly<Partial<Record<Group, WriteSubject>>> = {
   models: 'model',
   subscriptions: 'subscription',
@@ -48,7 +50,7 @@ export const guardApiRouting =
             Code.FailedPrecondition,
           );
         }
-        if (routing.writesPaused.includes(group) || service === 'fulfillment') {
+        if (writesArePaused(routing, group) || service === 'fulfillment') {
           throw new ConnectError(`Writes to ${group} are paused.`, Code.FailedPrecondition);
         }
       }

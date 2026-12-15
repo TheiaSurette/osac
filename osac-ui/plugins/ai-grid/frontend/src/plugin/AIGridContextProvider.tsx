@@ -9,7 +9,7 @@ import { NotificationsProvider } from '../notifications/NotificationsProvider';
 import { NotificationWatcherProvider } from '../notifications/NotificationWatcherProvider';
 import { browserStorage } from '../utilities/signInAgain';
 import type { WriteSubject } from '../notifications/writeText';
-import { type ApiRouting, groupForWrite, parseApiRouting } from './apiRouting';
+import { type ApiRouting, groupForWrite, parseApiRouting, writesArePaused } from './apiRouting';
 import { PluginConfigProvider } from './PluginConfigProvider';
 import { PluginNotifications } from './PluginNotifications';
 import { PLUGIN_API_PREFIX, pluginConsoleService } from './pluginConsoleService';
@@ -34,7 +34,7 @@ const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid
     () => ({
       canReplayCreate: (subject: WriteSubject) => {
         const group = groupForWrite[subject];
-        return routing.current?.[group] === 'provider' && !routing.current.writesPaused.includes(group);
+        return routing.current?.[group] === 'provider' && !writesArePaused(routing.current, group);
       },
     }),
     [],

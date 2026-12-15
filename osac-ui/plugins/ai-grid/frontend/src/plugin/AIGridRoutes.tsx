@@ -37,16 +37,6 @@ const ModelEditPage = lazy(() => import('../pages/models/ModelEditPage').then((m
 const ModelDetailsPage = lazy(() =>
   import('../pages/models/ModelDetailsPage').then((m) => ({ default: m.ModelDetailsPage })),
 );
-const FulfillmentModelsPage = import.meta.env.DEV
-  ? lazy(() => import('./fulfillment-models/FulfillmentModelsPage').then((m) => ({ default: m.FulfillmentModelsPage })))
-  : ModelsPage;
-const FulfillmentModelDetailsPage = import.meta.env.DEV
-  ? lazy(() =>
-      import('./fulfillment-models/FulfillmentModelDetailsPage').then((m) => ({
-        default: m.FulfillmentModelDetailsPage,
-      })),
-    )
-  : ModelDetailsPage;
 const SubscriptionsPage = lazy(() =>
   import('../pages/subscriptions/SubscriptionsPage').then((m) => ({ default: m.SubscriptionsPage })),
 );
@@ -63,9 +53,6 @@ const MonitoringPage = lazy(() =>
   import('../pages/monitoring/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
 );
 const OverviewPage = lazy(() => import('./OverviewPage').then((m) => ({ default: m.OverviewPage })));
-const ClusterOverviewPage = import.meta.env.DEV
-  ? lazy(() => import('./OverviewPage').then((m) => ({ default: m.ClusterOverviewPage })))
-  : OverviewPage;
 const ClustersPage = lazy(() => import('../pages/clusters/ClustersPage').then((m) => ({ default: m.ClustersPage })));
 const ClusterDetailsPage = lazy(() =>
   import('../pages/clusters/ClusterDetailsPage').then((m) => ({ default: m.ClusterDetailsPage })),
@@ -169,6 +156,11 @@ const ConfiguredRoutes = () => {
       {routing.writesPaused.length > 0 && (
         <Alert isInline variant="warning" title={`Writes are paused for ${routing.writesPaused.join(', ')}`} />
       )}
+      {routing.models !== routing.subscriptions && pathname.startsWith(pluginSectionPath('subscriptions')) && (
+        <Alert isInline variant="warning" title="Subscription writes are paused">
+          Model and subscription APIs must use the same service to save subscriptions.
+        </Alert>
+      )}
       <ClusterPagesContext.Provider value={clusterPages}>
         <CatalogPagesContext.Provider value={catalogPages}>
           <NoticeToast />
@@ -176,10 +168,7 @@ const ConfiguredRoutes = () => {
             <Suspense fallback={<PageLoading label="Loading page" />}>
               <Routes>
                 <Route index element={<PluginRedirect to={OVERVIEW_PATH} />} />
-                <Route
-                  path={pluginSections.overview}
-                  element={fulfillmentModelsEnabled ? <ClusterOverviewPage /> : <OverviewPage />}
-                />
+                <Route path={pluginSections.overview} element={<OverviewPage />} />
                 <Route
                   path={pluginSections.monitoring}
                   element={<MonitoringPage service={pluginConsoleService} persesApiPrefix={PLUGIN_PERSES_API} />}
@@ -193,42 +182,31 @@ const ConfiguredRoutes = () => {
                     </ByParams>
                   }
                 />
-                {fulfillmentModelsEnabled ? (
-                  <>
-                    <Route path={pluginSections.models} element={<FulfillmentModelsPage />} />
-                    <Route path={pluginModelRoutes.deploy} element={<PluginNotFound />} />
-                    <Route path={pluginModelRoutes.edit} element={<PluginNotFound />} />
-                    <Route
-                      path={pluginModelRoutes.view}
-                      element={
-                        <ByParams>
-                          <FulfillmentModelDetailsPage />
-                        </ByParams>
-                      }
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Route path={pluginSections.models} element={<ModelsPage />} />
-                    <Route path={pluginModelRoutes.deploy} element={<ModelWizard />} />
-                    <Route
-                      path={pluginModelRoutes.view}
-                      element={
-                        <ByParams>
-                          <ModelDetailsPage />
-                        </ByParams>
-                      }
-                    />
-                    <Route
-                      path={pluginModelRoutes.edit}
-                      element={
-                        <ByParams>
-                          <ModelEditPage />
-                        </ByParams>
-                      }
-                    />
-                  </>
-                )}
+                <Route path={pluginSections.models} element={<ModelsPage />} />
+                <Route
+                  path={pluginModelRoutes.view}
+                  element={
+                    <ByParams>
+                      <ModelDetailsPage />
+                    </ByParams>
+                  }
+                />
+                <Route
+                  path={pluginModelRoutes.deploy}
+                  element={fulfillmentModelsEnabled ? <PluginNotFound /> : <ModelWizard />}
+                />
+                <Route
+                  path={pluginModelRoutes.edit}
+                  element={
+                    fulfillmentModelsEnabled ? (
+                      <PluginNotFound />
+                    ) : (
+                      <ByParams>
+                        <ModelEditPage />
+                      </ByParams>
+                    )
+                  }
+                />
                 <Route path={pluginSections.subscriptions} element={<SubscriptionsPage />} />
                 <Route path={`${pluginSections.subscriptions}/create`} element={<CreateSubscriptionPage />} />
                 <Route

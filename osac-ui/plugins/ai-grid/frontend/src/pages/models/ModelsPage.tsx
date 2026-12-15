@@ -35,6 +35,7 @@ import { availabilityOf, stateRank, statusOpens } from './modelStatusInfo';
 import { titleOf, type ModelView } from './modelView';
 import { useDeleteModel } from './useDeleteModel';
 import { useModelList } from './useModels';
+import { useModelReadTransport } from './modelReadTransport';
 import { useClusterList } from '../clusters/useClusters';
 
 type Column = { label: string; sort: (a: ModelView, b: ModelView) => number };
@@ -61,7 +62,8 @@ export const ModelsPage: React.FC = () => {
   const clusters = clusterList.data;
   const { user } = useConsoleSession();
   const { modelDeployPath, modelViewPath, modelEditPath, showSkeleton = false } = useCatalogPages();
-  const canWrite = !!user?.isProviderAdmin;
+  const readOnly = !!useModelReadTransport();
+  const canWrite = !!user?.isProviderAdmin && !readOnly;
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<{ index: number; direction: 'asc' | 'desc' }>({
     index: STATUS_COLUMN,
@@ -118,7 +120,9 @@ export const ModelsPage: React.FC = () => {
     if (loaded && models.length === 0) {
       return (
         <EmptyListState title="No models" action={deployButton}>
-          To serve models on clusters in the AI grid, deploy one.
+          {readOnly
+            ? 'No models are available through Fulfillment.'
+            : 'To serve models on clusters in the AI grid, deploy one.'}
         </EmptyListState>
       );
     }
