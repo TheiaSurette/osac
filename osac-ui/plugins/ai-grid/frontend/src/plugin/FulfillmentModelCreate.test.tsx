@@ -11,6 +11,7 @@ const prefix = '/api/plugin/ai-grid-provider-console';
 const modelsRpc = '/api/fulfillment/osac.public.v1.Models';
 
 type Fixture = {
+  apiRouting?: string;
   placement?: (targets: string[]) => Response;
   create?: (model: object) => Response;
 };
@@ -26,11 +27,11 @@ const setup = (path = base, fixture: Fixture = {}) => {
     if (pathname === `${prefix}/api/v1/user`) {
       return Response.json({ data: { username: 'test-admin', groups: [], isProviderAdmin: true } });
     }
-    if ([`${prefix}/api/v1/provider-config`, `${prefix}/api/v1/config`].includes(pathname)) {
+    if (pathname === `${prefix}/api/v1/provider-config`) {
       return Response.json({
         data: {
           fakeBackend: true,
-          apiRouting: '{"models":"fulfillment"}',
+          apiRouting: fixture.apiRouting ?? '{"models":"fulfillment"}',
           models: {
             hardware: [
               {
@@ -88,6 +89,7 @@ afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 const toDeployment = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -234,4 +236,24 @@ it('holds an uncertain Create at the public origin without retry or provider rea
   expect(writes).toHaveLength(1);
   expect(requests).not.toContain(`${modelsRpc}/Get`);
   expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
+});
+
+it('never sends Create while Models writes are paused', async () => {
+  const user = userEvent.setup();
+  const { writes } = setup(`${base}/deploy`, { apiRouting: '{"models":"fulfillment","writesPaused":["models"]}' });
+  await toDeployment(user);
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  await selectTarget(user);
+  await user.click(await screen.findByRole('button', { name: 'Deploy' }));
+
+  expect(await screen.findByText('Writes to models are paused.')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('keeps the Fulfillment deploy route disabled in production', async () => {
+  vi.stubEnv('DEV', false);
+  const { requests } = setup(`${base}/deploy`);
+
+  expect(await screen.findByRole('heading', { name: 'Unable to load AI grid API configuration' })).toBeVisible();
+  expect(requests.some((path) => path.startsWith(modelsRpc))).toBe(false);
 });
