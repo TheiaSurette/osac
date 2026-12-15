@@ -92,6 +92,8 @@ console:
     # Optional ConfigMap containing the CA certificate for a private Keycloak issuer.
     caBundleConfigMapName: ""
     caBundleKey: ca.crt
+    # Runtime API sources and paused resource groups for the OSAC plugin.
+    apiRouting: {}
   # The Monitoring page's Perses (docs/bff.md, "The Perses relay"): its dashboard-*-admin
   # dashboards are the page's tabs. Empty url: Monitoring says it is not set up and names these.
   perses:
