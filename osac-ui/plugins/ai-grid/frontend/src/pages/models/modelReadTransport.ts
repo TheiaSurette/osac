@@ -10,3 +10,5 @@ export const FULFILLMENT_MODEL_CATALOG_KEY = ['ai-grid', 'all-model-pages'] as c
 export const ModelWriteTransportContext = createContext<Transport | undefined>(undefined);
 
 export const useModelWriteTransport = () => useContext(ModelWriteTransportContext);
+
+export const mixedModelDeletionReason = 'Model and subscription APIs must use the same service to delete models.';

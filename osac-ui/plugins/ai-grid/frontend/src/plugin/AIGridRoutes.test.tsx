@@ -741,6 +741,7 @@ it('opens a model’s referencing subscription and shows the customer as plain t
 });
 
 it('does not follow a stored public model action to a provider model with the same ID', async () => {
+  apiRouting = undefined;
   window.sessionStorage.setItem(
     notificationsKey('tester'),
     JSON.stringify([
@@ -762,6 +763,49 @@ it('does not follow a stored public model action to a provider model with the sa
   await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
   expect(await screen.findByRole('heading', { name: 'This model link uses a different API' })).toBeVisible();
   expect(requests.some((path) => path.endsWith('Models/Get'))).toBe(false);
+});
+
+it('keeps a stored provider model action pinned through a switch to Fulfillment', async () => {
+  const user = userEvent.setup();
+  let routing = '{}';
+  window.sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'provider-widget',
+        title: 'Model Widget is ready',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: false,
+        actions: [{ title: 'View model', to: `${modelsUrl}/widget?tab=details#deployment` }],
+      },
+    ]),
+  );
+  const requests = setup(
+    '/extensions/ai-grid/clusters',
+    true,
+    (path) => {
+      if (path === configPath) return Response.json({ data: { apiRouting: routing } });
+      if (path === clustersList) return Response.json({ items: [] });
+      if (path === `${consolePrefix}/ai_grid.v1.Models/Get`) return Response.json({ object: { id: 'widget' } });
+      return unexpectedRequest(path);
+    },
+    undefined,
+    true,
+  );
+
+  await user.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  await user.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'widget' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(
+    `${modelsUrl}/view/widget?tab=details&model-api=provider#deployment`,
+  );
+
+  routing = fulfillmentRouting;
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  expect(await screen.findByRole('heading', { name: 'This model link uses a different API' })).toBeVisible();
+  expect(requests).not.toContain(`${modelsRpc}/Get`);
 });
 
 it('keeps an open public model notification pinned through rollback and reload', async () => {

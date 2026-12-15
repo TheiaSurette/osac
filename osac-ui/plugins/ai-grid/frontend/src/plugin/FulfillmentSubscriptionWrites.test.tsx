@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -38,6 +38,8 @@ const initial = {
 
 interface FixtureOptions {
   writeStatus?: number;
+  unresolvedEdit?: boolean;
+  createCollision?: boolean;
   tenantStatus?: number;
   subscriptionsPaused?: boolean;
   finalizer?: boolean;
@@ -95,6 +97,12 @@ const setup = (path: string, options: FixtureOptions = {}) => {
             })
           : Response.json({ code: 'not_found' }, { status: 404 });
       case `${publicApi}.Subscriptions/Create`: {
+        if (options.createCollision) {
+          return Response.json(
+            { code: 'already_exists', message: 'Subscription "research" already exists' },
+            { status: 409 },
+          );
+        }
         const { object } = input as { object: typeof initial };
         subscription = { ...object, metadata: { ...object.metadata, version: 1 }, status: { phase: 'Active' } };
         return Response.json({ object: subscription, authPolicy: { id: 'new-research-policy' } });
@@ -104,6 +112,9 @@ const setup = (path: string, options: FixtureOptions = {}) => {
           return Response.json({ code: 'aborted', message: 'Conflict in fixture' }, { status: 409 });
         if (options.writeStatus === 403)
           return Response.json({ code: 'permission_denied', message: 'Write access denied' }, { status: 403 });
+        if (options.unresolvedEdit) {
+          return Response.json({ code: 'internal', message: 'Update outcome unknown' }, { status: 500 });
+        }
         const payload = input as { object: { spec: Partial<typeof initial.spec> } };
         subscription = {
           ...initial,
@@ -156,6 +167,7 @@ it('updates only priority with a lock, verifies the current tenant, and reads th
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
   expect(await screen.findByRole('heading', { name: 'research', level: 1 })).toBeVisible();
+  await waitFor(() => expect(screen.getByTestId('subscription-priority')).toHaveTextContent('42'));
   expect(messages.filter(({ method }) => method === `${publicApi}.Subscriptions/Update`)).toEqual([
     {
       method: `${publicApi}.Subscriptions/Update`,
@@ -175,7 +187,6 @@ it('updates only priority with a lock, verifies the current tenant, and reads th
     method: `${publicApi}.Subscriptions/Get`,
     input: { id: 'research' },
   });
-  expect(screen.getByTestId('subscription-priority')).toHaveTextContent('42');
 });
 
 const openAction = async (user: ReturnType<typeof userEvent.setup>, action: string) => {
@@ -191,10 +202,8 @@ const addOwner = async (user: ReturnType<typeof userEvent.setup>, which: 'group'
   await user.keyboard('{Escape}');
 };
 
-it('creates an unlimited subscription for a verified OSAC tenant and user with its public ID', async () => {
-  const user = userEvent.setup();
-  const messages = setup(`${list}/create`);
-  await user.type(await screen.findByTestId('subscription-name-desc-name'), 'New research');
+const fillNewSubscription = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  await user.type(await screen.findByTestId('subscription-name-desc-name'), name);
   await user.click(await screen.findByRole('combobox', { name: 'Organization' }));
   await user.click(screen.getByRole('option', { name: 'Research organization' }));
   await addOwner(user, 'user', 'runner');
@@ -202,6 +211,12 @@ it('creates an unlimited subscription for a verified OSAC tenant and user with i
   await user.click(screen.getByTestId('toggle-model-granite'));
   await user.click(screen.getByTestId('confirm-add-models'));
   await user.click(screen.getByRole('checkbox', { name: 'Unlimited access for granite' }));
+};
+
+it('creates an unlimited subscription for a verified OSAC tenant and user with its public ID', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/create`);
+  await fillNewSubscription(user, 'New research');
   await user.type(screen.getByRole('spinbutton', { name: 'Inference priority' }), '3');
 
   await addOwner(user, 'group', 'other/team');
@@ -231,6 +246,22 @@ it('creates an unlimited subscription for a verified OSAC tenant and user with i
     method: `${publicApi}.Subscriptions/Get`,
     input: { id: 'new-research' },
   });
+});
+
+it('links to the existing public subscription after an ID conflict without claiming the create succeeded', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/create`, { createCollision: true });
+  const organization = await screen.findByRole('combobox', { name: 'Organization' });
+  expect(organization).toHaveValue('');
+  await fillNewSubscription(user, 'Research');
+  await user.click(screen.getByRole('button', { name: 'Create subscription' }));
+
+  const collision = await screen.findByRole('link', { name: 'research' });
+  expect(collision).toHaveAttribute('href', `${list}/view/research`);
+  expect(screen.getByTestId('subscription-name-desc-name')).toHaveValue('Research');
+  expect(screen.getByText('Unable to create subscription')).toBeVisible();
+  expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Create'))).toHaveLength(1);
+  expect(messages.some(({ method }) => method.endsWith('.Subscriptions/Get'))).toBe(false);
 });
 
 it.each([409, 403])('does not retry a public edit refused with status %s', async (writeStatus) => {
@@ -297,6 +328,23 @@ it('reconciles an Internal after a public edit with one mutation and a public re
   expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Update'))).toHaveLength(1);
 });
 
+it('blocks a second public edit while the first write remains unconfirmed', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/view/research`, { writeStatus: 500, unresolvedEdit: true });
+  await openAction(user, 'Edit');
+  await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
+  await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByRole('heading', { name: 'research', level: 1 })).toBeVisible();
+
+  await openAction(user, 'Edit');
+  await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
+  await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '43');
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByText(/An earlier operation must be reconciled/)).toBeVisible();
+  expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Update'))).toHaveLength(1);
+});
+
 it('preserves the billing rate and guardrails on a model when replacing its token limits', async () => {
   const user = userEvent.setup();
   const messages = setup(`${list}/view/research`);
@@ -306,7 +354,7 @@ it('preserves the billing rate and guardrails on a model when replacing its toke
   await user.click(screen.getByTestId('save-rate-limits'));
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
-  expect(await screen.findByRole('heading', { level: 1, name: 'research' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'research', level: 1 })).toBeVisible();
   expect(messages.find(({ method }) => method.endsWith('.Subscriptions/Update'))?.input).toEqual({
     object: {
       id: 'research',

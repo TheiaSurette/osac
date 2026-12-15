@@ -1,6 +1,6 @@
 import { Code, ConnectError, type Interceptor } from '@connectrpc/connect';
 import { unconfirmedWriteBlock, type WriteSubject } from '../notifications/writeText';
-import { mixedModelDeletionReason } from '../pages/subscriptions/subscriptionReadTransport';
+import { mixedModelDeletionReason } from '../pages/models/modelReadTransport';
 import { z } from '../validation/zod';
 
 const service = z.enum(['provider', 'fulfillment']).default('provider');

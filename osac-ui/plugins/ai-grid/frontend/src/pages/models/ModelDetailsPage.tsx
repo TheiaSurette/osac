@@ -97,6 +97,10 @@ export const ModelDetailsPage: React.FC = () => {
               { term: 'Description', value: model.description },
               { term: 'Model', value: model.modelName },
               { term: 'Model URI', value: model.modelUri },
+              ...(model.servingRuntime ? [{ term: 'Serving runtime', value: model.servingRuntime }] : []),
+              ...(publicModel && model.placementClusters?.length
+                ? [{ term: 'Requested clusters', value: model.placementClusters.join(', ') }]
+                : []),
               // What the model has, not a match against today's hardware list, which may have changed.
               ...(model.baseRefs.length > 0 ? [{ term: 'Presets', value: model.baseRefs.join(', ') }] : []),
               { term: 'CPU', value: model.cpu },
@@ -152,6 +156,8 @@ export const ModelDetailsPage: React.FC = () => {
                 <Link to={`${modelMapPath}?model=${encodeURIComponent(model.id)}`}>View on the AI grid map</Link>
               )}
             </Stack>
+          ) : publicModel && model.placementClusters?.length ? (
+            <SectionEmptyState title="Waiting for cluster reports" />
           ) : (
             <SectionEmptyState title="No clusters selected">
               {model.placed

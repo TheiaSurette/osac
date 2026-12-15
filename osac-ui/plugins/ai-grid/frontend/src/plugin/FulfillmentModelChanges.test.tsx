@@ -1,3 +1,6 @@
+import { Code, createClient, createRouterTransport } from '@connectrpc/connect';
+import { Models } from '../gen-fulfillment/osac/public/v1/models_service_pb';
+import { guardApiRouting, parseApiRouting } from './apiRouting';
 import { focusManager } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -29,6 +32,7 @@ const fixtureModel = {
 
 type Fixture = {
   servedName?: string;
+  placementByName?: string;
   update?: (input: object) => Response;
   remove?: (input: { id: string; resourceVersion: number }) => Response;
   subscriptions?: {
@@ -62,9 +66,18 @@ const setup = (path: string, fixture: Fixture = {}) => {
       case `${modelsRpc}/List`:
         return Response.json(deleted ? { items: [], size: 0, total: 0 } : { items: [model], size: 1, total: 1 });
       case `${prefix}/ai_grid.v1.Models/Get`:
-      case `${modelsRpc}/Get`:
+      case `${modelsRpc}/Get`: {
         expect(JSON.parse(searchParams.get('message') ?? (await new Response(init?.body).text()))).toEqual({ id });
-        return deleted ? Response.json({ code: 'not_found' }, { status: 404 }) : Response.json({ object: model });
+        if (deleted) return Response.json({ code: 'not_found' }, { status: 404 });
+        const object = fixture.placementByName
+          ? {
+              ...model,
+              spec: { ...model.spec, placement: { labelSelector: { matchLabels: { name: fixture.placementByName } } } },
+              status: { phase: 'MODEL_PHASE_PENDING' },
+            }
+          : model;
+        return Response.json({ object });
+      }
       case `${modelsRpc}/ListPlacementClusters`:
         return Response.json({ clusters: targets });
       case `${subscriptionsRpc}/List`: {
@@ -240,6 +253,24 @@ it('does not send a model update if writes pause while its submission is being p
   expect(requests).not.toContain(`${modelsRpc}/Update`);
 });
 
+it('shows and preserves public name-label placement before any cluster reports', async () => {
+  const user = userEvent.setup();
+  const { updates } = setup(`${base}/view/${id}`, { placementByName: 'public-target' });
+  const deployment = await screen.findByLabelText('Deployment');
+  expect(within(deployment).getByText('Serving runtime')).toBeVisible();
+  expect(within(deployment).getByText('vllm', { exact: true })).toBeVisible();
+  expect(within(deployment).getByText('Requested clusters')).toBeVisible();
+  expect(within(deployment).getByText('public-target', { exact: true })).toBeVisible();
+  expect(screen.getByText('Waiting for cluster reports')).toBeVisible();
+
+  await openAction(user, 'Edit');
+  const wizard = await screen.findByRole('navigation', { name: 'Wizard steps' });
+  await user.click(within(wizard).getByRole('button', { name: 'Clusters' }));
+  expect(await screen.findByRole('combobox', { name: 'Clusters' })).toBeEnabled();
+  expect(screen.getByText('public-target', { exact: true })).toBeVisible();
+  expect(updates).toEqual([]);
+});
+
 it('holds a placement change when the selected cluster name becomes ambiguous', async () => {
   const user = userEvent.setup();
   const { updates, setTargets } = setup(`${base}/view/${id}`);
@@ -349,4 +380,18 @@ it('keeps a conflicting legacy served name and blocks a public update', async ()
 
   expect(await screen.findByText(/Fulfillment requires the serving name to match the resource name/)).toBeVisible();
   expect(updates).toEqual([]);
+});
+
+it('rejects a direct public Delete before the RPC when Subscriptions still use the provider', async () => {
+  const remove = vi.fn(() => ({}));
+  const routing = parseApiRouting('{"models":"fulfillment"}');
+  const transport = createRouterTransport((router) => router.service(Models, { delete: remove }), {
+    transport: { interceptors: [guardApiRouting(routing, 'fulfillment')] },
+  });
+
+  await expect(createClient(Models, transport).delete({ id, resourceVersion: 7 })).rejects.toMatchObject({
+    code: Code.FailedPrecondition,
+    rawMessage: 'Model and subscription APIs must use the same service to delete models.',
+  });
+  expect(remove).not.toHaveBeenCalled();
 });

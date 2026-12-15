@@ -125,6 +125,25 @@ The earlier draft used `MODEL_PHASE_PARTIAL` at 3 and
 `MODEL_PHASE_FAILED` at 4. Before activation, update the generator pin to the
 merged revision and run the descriptor check and plugin tests against that pin.
 
+## Public catalog compatibility
+
+The catalog comparison used Ryan Johnson's fork at `53d102d7f` and the pinned
+Fulfillment server at `f45019d0`. The shared Models wizard validates HTTP(S)
+sources and 0–99 fixed replicas on the public API path. It sends the nested
+model URI with explicit cluster-name placement. Model details distinguish
+requested placement, including a single `name` label, from cluster reports.
+The configured serving runtime is shown independently of the container image.
+
+Public subscription ID conflicts leave the draft open and link to the existing
+subscription. Fixture tests cover the conflict, a single Create call and no
+automatic read of the other record. Customer selection requires an explicit
+verified mapping. Standalone Organizations retain their provider reads, writes,
+and IdP fields. Public recovery reads the recorded operation through Fulfillment
+and keeps an ambiguous operation pending without resending it.
+
+Production activation still needs the merged MaaS service, authoritative
+placement exclusions, and the deployed [tenant and subscriber checks](tools/tenant-migration/README.md).
+
 ## Validate
 
 From this directory:

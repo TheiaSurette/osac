@@ -5,7 +5,6 @@
 // Telemetry is dropped; a viewer gets no actions; the console adds the Organization. The page
 // has one view, so it shows its sections without odh-dashboard's single "Details" tab, and its status
 // beside its title, as every details page does. It reads Subscriptions/Get over Connect.
-import { useOrganizationDirectory } from '../organizations/tenantDirectory';
 import { createPath, Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Breadcrumb, BreadcrumbItem, Flex } from '@patternfly/react-core';
 import { MaasModelsSection } from '../../components/MaasModelsSection';
@@ -15,6 +14,7 @@ import { useConsoleSession } from '../../context/useConsoleSession';
 import type { Subscription } from '../../gen/ai_grid/v1/subscription_type_pb';
 import { getBackUrl, getSubscriptionEditUrl, subscriptionNotFound } from '../../utilities/maasGovernanceNavigation';
 import { useCatalogPages } from '../catalogPages';
+import { useOrganizationDirectory } from '../organizations/tenantDirectory';
 import { useDeleteSubscription } from './hooks/useDeleteSubscription';
 import { PhaseLabel } from './Phase/PhaseLabel';
 import {
@@ -88,8 +88,8 @@ export const ViewSubscriptionPage: React.FC = () => {
   const { data: organizations, known: organizationsKnown } = useOrganizationDirectory();
   const { user } = useConsoleSession();
   const { subscriptionsPath, modelViewPath } = useCatalogPages();
-  const fulfillment = !!useSubscriptionReadTransport();
   const sharedCatalog = useSharedCatalogSource();
+  const fulfillment = !!useSubscriptionReadTransport();
   const writeTransport = useSubscriptionWriteTransport();
   const canWrite = !!user?.isProviderAdmin && sharedCatalog && (!fulfillment || !!writeTransport);
   const subscription = info?.object;
