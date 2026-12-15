@@ -10,32 +10,31 @@ type tokenEntry struct {
 	expiresAt time.Time
 }
 
-// TokenCache stores hub OpenShift OAuth tokens keyed by OSAC subject
-// (sha256 of the OSAC access token).
+// TokenCache stores hub OAuth tokens for the validated OSAC subject and username.
 type TokenCache struct {
 	mu      sync.RWMutex
-	entries map[string]tokenEntry
+	entries map[Caller]tokenEntry
 	now     func() time.Time
 }
 
 func NewTokenCache() *TokenCache {
-	return &TokenCache{entries: map[string]tokenEntry{}, now: time.Now}
+	return &TokenCache{entries: map[Caller]tokenEntry{}, now: time.Now}
 }
 
-func (c *TokenCache) Get(subject string) (string, bool) {
-	if subject == "" {
+func (c *TokenCache) Get(caller Caller) (string, bool) {
+	if !caller.valid() {
 		return "", false
 	}
 	c.mu.RLock()
-	e, ok := c.entries[subject]
+	e, ok := c.entries[caller]
 	c.mu.RUnlock()
 	if !ok {
 		return "", false
 	}
 	if !c.now().Before(e.expiresAt) {
 		c.mu.Lock()
-		if cur, still := c.entries[subject]; still && !c.now().Before(cur.expiresAt) {
-			delete(c.entries, subject)
+		if cur, still := c.entries[caller]; still && !c.now().Before(cur.expiresAt) {
+			delete(c.entries, caller)
 		}
 		c.mu.Unlock()
 		return "", false
@@ -43,8 +42,8 @@ func (c *TokenCache) Get(subject string) (string, bool) {
 	return e.token, true
 }
 
-func (c *TokenCache) Set(subject, token string, ttl time.Duration) {
-	if ttl <= 0 || subject == "" || token == "" {
+func (c *TokenCache) Set(caller Caller, token string, ttl time.Duration) {
+	if ttl <= 0 || !caller.valid() || token == "" {
 		return
 	}
 	c.mu.Lock()
@@ -54,12 +53,14 @@ func (c *TokenCache) Set(subject, token string, ttl time.Duration) {
 			delete(c.entries, key)
 		}
 	}
-	c.entries[subject] = tokenEntry{token: token, expiresAt: now.Add(ttl)}
+	c.entries[caller] = tokenEntry{token: token, expiresAt: now.Add(ttl)}
 	c.mu.Unlock()
 }
 
-func (c *TokenCache) Invalidate(subject string) {
+func (c *TokenCache) Invalidate(caller Caller, token string) {
 	c.mu.Lock()
-	delete(c.entries, subject)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if entry, exists := c.entries[caller]; exists && entry.token == token {
+		delete(c.entries, caller)
+	}
 }

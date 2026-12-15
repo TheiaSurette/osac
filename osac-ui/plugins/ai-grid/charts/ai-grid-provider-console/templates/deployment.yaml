@@ -85,15 +85,11 @@ spec:
             - --cookie-refresh=1h
             # /readyz carries no user data and needs no login. The Route uses the proxy;
             # the OSAC BFF calls the same BFF listener directly through the Service.
-            # /oauth/callback is the hub OpenShift OAuth return URL: the browser arrives without
-            # a kube-auth-proxy session (otherwise silent hub login is circular).
-            - --skip-auth-route=^(/readyz|/oauth/callback)$
+            - --skip-auth-route=^/readyz$
             # The browser's Connect calls to the backend (the BFF relays /ai_grid.v1.*): a call
             # without a valid session is 401, which the Connect client reads as Unauthenticated,
             # not a redirect to the login page, which fetch can't follow.
             - --api-route=^/ai_grid\.v1\.
-            # Hub OAuth callback must also skip API-route auth challenges on the proxy.
-            - --api-route=^/oauth/callback$
           env:
             # Created by hack/deploy.sh together with the OAuthClient.
             {{- $oauth := include "console.oauthSecretName" . }}
@@ -181,6 +177,9 @@ spec:
             {{- end }}
             {{- with .Values.console.hubOAuth }}
             {{- if .url }}
+            {{- if not $.Values.console.plugin.enabled }}
+            {{- fail "console.hubOAuth.url requires console.plugin.enabled" }}
+            {{- end }}
             # Hub OpenShift OAuth for plugin-mode Perses (OSAC-8173): silent SSO via HUB_OAUTH_IDP.
             - name: HUB_OAUTH_URL
               value: {{ .url | quote }}
@@ -194,10 +193,7 @@ spec:
             {{- end }}
             - name: HUB_OAUTH_RETURN_DEFAULT
               value: {{ required "console.hubOAuth.returnDefault is required with console.hubOAuth.url" .returnDefault | quote }}
-            {{- if .clientSecret }}
-            - name: HUB_OAUTH_CLIENT_SECRET
-              value: {{ .clientSecret | quote }}
-            {{- else if .existingSecret }}
+            {{- if .existingSecret }}
             - name: HUB_OAUTH_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:

@@ -108,7 +108,6 @@
           "properties": {
             "url": { "type": "string" },
             "clientId": { "type": "string" },
-            "clientSecret": { "type": "string" },
             "existingSecret": { "type": "string" },
             "existingSecretKey": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
             "idp": { "type": "string" },

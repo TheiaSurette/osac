@@ -14,6 +14,7 @@ import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
 import { AI_GRID_PATH } from './pluginPaths';
 import { PluginConfigProvider } from './PluginConfigProvider';
+import { ensureHubAuth } from './ensureHubAuth';
 import { PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
 
 const OVERVIEW_PATH = `${AI_GRID_PATH}/overview`;
@@ -106,7 +107,13 @@ const ProviderAdminRoutes = () => {
               <Route path="overview" element={<OverviewPage />} />
               <Route
                 path="monitoring"
-                element={<MonitoringPage service={pluginConsoleService} persesApiPrefix={PLUGIN_PERSES_API} />}
+                element={
+                  <MonitoringPage
+                    service={pluginConsoleService}
+                    persesApiPrefix={PLUGIN_PERSES_API}
+                    checkHubAuth={ensureHubAuth}
+                  />
+                }
               />
               <Route path="clusters" element={<ClustersPage />} />
               <Route

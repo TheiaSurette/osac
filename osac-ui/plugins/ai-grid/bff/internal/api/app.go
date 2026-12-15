@@ -72,26 +72,28 @@ func NewApp(cfg config.Config, logger *slog.Logger, client *backend.Client, hubC
 		}
 		app.oidc = validator
 	}
-	hubCA := strings.TrimSpace(cfg.HubCAFile)
-	if hubCA == "" {
-		// Lab/plugin installs often set SSL_CERT_FILE to the hub TLS bundle instead of HUB_CA_FILE.
-		hubCA = strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
+	if app.isPlugin && cfg.HubOAuthURL != "" {
+		hubCA := strings.TrimSpace(cfg.HubCAFile)
+		if hubCA == "" {
+			// Lab/plugin installs often set SSL_CERT_FILE to the hub TLS bundle instead of HUB_CA_FILE.
+			hubCA = strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
+		}
+		hubAuth, err := hubauth.New(hubauth.Config{
+			OAuthURL:      cfg.HubOAuthURL,
+			ClientID:      cfg.HubOAuthClientID,
+			ClientSecret:  cfg.HubOAuthClientSecret,
+			IdP:           cfg.HubOAuthIdP,
+			RedirectURL:   cfg.HubOAuthRedirectURL,
+			ReturnDefault: cfg.HubOAuthReturnDefault,
+			APIURL:        cfg.HubAPIURL,
+			CAFile:        hubCA,
+			Logger:        logger,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("configure hub oauth: %w", err)
+		}
+		app.hubAuth = hubAuth
 	}
-	hubAuth, err := hubauth.New(hubauth.Config{
-		OAuthURL:      cfg.HubOAuthURL,
-		ClientID:      cfg.HubOAuthClientID,
-		ClientSecret:  cfg.HubOAuthClientSecret,
-		IdP:           cfg.HubOAuthIdP,
-		RedirectURL:   cfg.HubOAuthRedirectURL,
-		ReturnDefault: cfg.HubOAuthReturnDefault,
-		APIURL:        cfg.HubAPIURL,
-		CAFile:        hubCA,
-		Logger:        logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("configure hub oauth: %w", err)
-	}
-	app.hubAuth = hubAuth
 	return app, nil
 }
 
@@ -164,17 +166,22 @@ func (a *App) relayPerses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := identity.FromContext(r.Context())
-	token := id.Token()
-	if a.isPlugin && a.hubAuth != nil && a.hubAuth.Enabled() {
-		subject := hubauth.SubjectKey(id.Username)
-		hubTok, ok := a.hubAuth.HubToken(subject)
+	if a.isPlugin && a.hubAuth.Enabled() {
+		caller := hubCaller(id)
+		hubToken, ok := a.hubAuth.HubToken(caller)
 		if !ok {
-			a.writeHubAuthRequired(w, r, id.Username)
+			w.Header().Set("Cache-Control", "no-store")
+			perses.WriteError(w, http.StatusUnauthorized, "hub authentication is required")
 			return
 		}
-		token = hubTok
+		w = &hubTokenResponse{
+			ResponseWriter: w,
+			rejectToken:    func() { a.hubAuth.Invalidate(caller, hubToken) },
+		}
+		a.perses.ServeHTTP(w, r.WithContext(perses.WithToken(r.Context(), hubToken)))
+		return
 	}
-	a.perses.ServeHTTP(w, r.WithContext(perses.WithToken(r.Context(), token)))
+	a.perses.ServeHTTP(w, r.WithContext(perses.WithToken(r.Context(), id.Token())))
 }
 
 // relayConnect forwards a Connect call to the backend with the caller's identity (relay.Relay

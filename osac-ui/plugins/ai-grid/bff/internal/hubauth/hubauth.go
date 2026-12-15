@@ -26,6 +26,7 @@ const (
 	maxCacheTTL         = 8 * time.Hour
 	defaultCacheTTL     = 1 * time.Hour
 	CodeHUBAuthRequired = "HUB_AUTH_REQUIRED"
+	ChallengeHeader     = "X-AI-Grid-Hub-Auth"
 )
 
 // Config locates the hub OAuth client the BFF uses.
@@ -39,9 +40,7 @@ type Config struct {
 	IdP string
 	// RedirectURL is the public BFF callback, e.g. https://<console-route>/oauth/callback.
 	RedirectURL string
-	// ReturnDefault is the absolute https URL (or path) after a successful callback when
-	// the flow did not record a returnTo. Absolute https is required in practice so
-	// post-callback redirects leave the BFF host for the OSAC UI plugin page.
+	// ReturnDefault is the absolute HTTPS URL on the OSAC origin after a successful callback.
 	ReturnDefault string
 	// APIURL is the hub Kubernetes API base (HUB_API_URL). After token exchange the
 	// callback reads GET /apis/user.openshift.io/v1/users/~ — OpenShift OAuth has no
@@ -67,7 +66,7 @@ func (c Config) Enabled() bool {
 // BFF Route host directly — different origins cannot share a Set-Cookie.
 type pendingFlow struct {
 	Verifier  string
-	Subject   string // stable OSAC username (preferred_username)
+	Caller    Caller
 	ReturnTo  string
 	ExpiresAt time.Time
 }
@@ -101,6 +100,14 @@ func New(cfg Config) (*Service, error) {
 	if err := requireHTTPSURL("hub oauth redirect url", cfg.RedirectURL); err != nil {
 		return nil, err
 	}
+	base, _ := url.Parse(cfg.OAuthURL)
+	if base.Path != "" && base.Path != "/" {
+		return nil, fmt.Errorf("hub oauth url must be the OAuth server origin")
+	}
+	callback, _ := url.Parse(cfg.RedirectURL)
+	if callback.Path != "/oauth/callback" || callback.RawPath != "" {
+		return nil, fmt.Errorf("hub oauth redirect url must use /oauth/callback")
+	}
 	if err := validateReturnDefault(cfg.ReturnDefault); err != nil {
 		return nil, err
 	}
@@ -122,7 +129,12 @@ func New(cfg Config) (*Service, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s.client = client
+	// Neither exchange credentials nor hub bearer tokens may follow upstream redirects.
+	boundedClient := *client
+	boundedClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	s.client = &boundedClient
 	s.log = log
 	return s, nil
 }
@@ -155,35 +167,39 @@ func httpClientWithCA(caFile string) (*http.Client, error) {
 }
 
 func requireHTTPSURL(name, raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	if u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return fmt.Errorf("%s must be an https URL with a host", name)
+	if u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%s must be an HTTPS URL with a host and without credentials, query or fragment", name)
 	}
 	return nil
 }
 
 func (s *Service) Enabled() bool { return s != nil && s.cfg.Enabled() }
 
-// SubjectKey is the hub-token cache key: the OSAC preferred_username (stable across
-// access-token refresh). Empty username yields no cache entry.
-func SubjectKey(username string) string {
-	return strings.ToLower(strings.TrimSpace(username))
+// Caller identifies an authenticated OSAC user under the configured issuer.
+type Caller struct {
+	Subject  string
+	Username string
+}
+
+func (c Caller) valid() bool {
+	return c.Subject != "" && c.Username != "" && strings.TrimSpace(c.Username) == c.Username
 }
 
 // HubToken returns a cached hub token for the OSAC subject, if any.
-func (s *Service) HubToken(subject string) (string, bool) {
+func (s *Service) HubToken(caller Caller) (string, bool) {
 	if s == nil {
 		return "", false
 	}
-	return s.cache.Get(subject)
+	return s.cache.Get(caller)
 }
 
-func (s *Service) Invalidate(subject string) {
+func (s *Service) Invalidate(caller Caller, token string) {
 	if s != nil {
-		s.cache.Invalidate(subject)
+		s.cache.Invalidate(caller, token)
 	}
 }
 
@@ -212,27 +228,27 @@ type openShiftUser struct {
 }
 
 // HandleStatus implements GET /api/v1/hub-auth.
-func (s *Service) HandleStatus(w http.ResponseWriter, r *http.Request, username string) {
+func (s *Service) HandleStatus(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if !s.Enabled() {
 		writeJSON(w, http.StatusOK, StatusOK{OK: true})
 		return
 	}
-	subject := SubjectKey(username)
-	if subject == "" {
+	if !caller.valid() {
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
-	if _, ok := s.cache.Get(subject); ok {
+	if _, ok := s.cache.Get(caller); ok {
 		writeJSON(w, http.StatusOK, StatusOK{OK: true})
 		return
 	}
 	returnTo := s.resolveReturnTo(r)
-	authURL, err := s.beginFlow(subject, returnTo)
+	authURL, err := s.beginFlow(caller, returnTo)
 	if err != nil {
 		s.log.Error("hub oauth begin failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	w.Header().Set(ChallengeHeader, "required")
 	writeJSON(w, http.StatusUnauthorized, AuthRequired{
 		Code:             CodeHUBAuthRequired,
 		AuthorizationURL: authURL,
@@ -254,6 +270,8 @@ func (s *Service) resolveReturnTo(r *http.Request) string {
 
 // HandleCallback implements GET /oauth/callback (public).
 func (s *Service) HandleCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if !s.Enabled() {
 		http.NotFound(w, r)
 		return
@@ -282,23 +300,20 @@ func (s *Service) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "hub identity lookup failed", http.StatusBadGateway)
 		return
 	}
-	if !identitiesMatch(flow.Subject, hubUser, s.cfg.IdP) {
-		s.log.Warn("hub oauth identity mismatch", "osacUser", flow.Subject, "hubUser", hubUser)
+	if !identitiesMatch(flow.Caller.Username, hubUser, s.cfg.IdP) {
+		s.log.Warn("hub oauth identity mismatch")
 		http.Error(w, "hub identity does not match OSAC user", http.StatusForbidden)
 		return
 	}
-	ttl := time.Duration(tr.ExpiresIn) * time.Second
-	if ttl <= 0 {
-		ttl = defaultCacheTTL
+	ttl := defaultCacheTTL
+	if tr.ExpiresIn > 0 {
+		ttl = time.Duration(min(tr.ExpiresIn, int(maxCacheTTL/time.Second))) * time.Second
 	}
-	if ttl > maxCacheTTL {
-		ttl = maxCacheTTL
-	}
-	s.cache.Set(flow.Subject, tr.AccessToken, ttl)
+	s.cache.Set(flow.Caller, tr.AccessToken, ttl)
 	http.Redirect(w, r, flow.ReturnTo, http.StatusFound)
 }
 
-func (s *Service) beginFlow(subject, returnTo string) (string, error) {
+func (s *Service) beginFlow(caller Caller, returnTo string) (string, error) {
 	verifier, err := generateCodeVerifier()
 	if err != nil {
 		return "", err
@@ -309,7 +324,7 @@ func (s *Service) beginFlow(subject, returnTo string) (string, error) {
 	}
 	s.putFlow(state, pendingFlow{
 		Verifier: verifier,
-		Subject:  subject,
+		Caller:   caller,
 		ReturnTo: returnTo,
 	})
 	params := url.Values{}
@@ -380,7 +395,10 @@ func (s *Service) exchangeCode(ctx context.Context, code, verifier string) (*tok
 		return nil, fmt.Errorf("hub token request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read hub token response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("hub token endpoint returned HTTP %d", resp.StatusCode)
 	}
@@ -410,7 +428,10 @@ func (s *Service) hubUsername(ctx context.Context, accessToken string) (string, 
 		return "", fmt.Errorf("hub users/~ request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read hub users/~ response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("hub users/~ returned HTTP %d", resp.StatusCode)
 	}
@@ -427,15 +448,13 @@ func (s *Service) hubUsername(ctx context.Context, accessToken string) (string, 
 // identitiesMatch checks the OSAC preferred_username against the hub OpenShift
 // user from users/~. Federated IdPs often mint "<idp>:<username>".
 func identitiesMatch(osacUser, hubUser, idp string) bool {
-	osacUser = SubjectKey(osacUser)
-	hubUser = SubjectKey(hubUser)
 	if osacUser == "" || hubUser == "" {
 		return false
 	}
 	if osacUser == hubUser {
 		return true
 	}
-	idp = strings.ToLower(strings.TrimSpace(idp))
+	idp = strings.TrimSpace(idp)
 	if idp != "" && hubUser == idp+":"+osacUser {
 		return true
 	}
@@ -443,73 +462,40 @@ func identitiesMatch(osacUser, hubUser, idp string) bool {
 }
 
 func validateReturnDefault(raw string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return fmt.Errorf("hub oauth return default is required when hub oauth is enabled")
+	if _, ok := absoluteHTTPSURL(raw); !ok {
+		return fmt.Errorf("hub oauth return default must be an absolute HTTPS URL on the OSAC origin")
 	}
-	if strings.HasPrefix(raw, "https://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsRune(raw, '\\') {
-			return fmt.Errorf("hub oauth return default must be a safe https URL or path")
-		}
-		return nil
+	return nil
+}
+
+func absoluteHTTPSURL(raw string) (*url.URL, bool) {
+	if strings.ContainsRune(raw, '\\') || strings.ContainsFunc(raw, unicode.IsControl) {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return nil, false
+	}
+	return u, true
+}
+
+// sanitizeReturnTo accepts only URLs on the configured OSAC origin. A relative
+// path is resolved there before leaving the BFF callback host.
+func sanitizeReturnTo(raw, fallback string) string {
+	origin, ok := absoluteHTTPSURL(fallback)
+	if !ok {
+		return "/"
+	}
+	if dest, valid := absoluteHTTPSURL(raw); valid && strings.EqualFold(dest.Host, origin.Host) {
+		return dest.String()
 	}
 	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") &&
 		!strings.ContainsRune(raw, '\\') && !strings.ContainsFunc(raw, unicode.IsControl) {
-		return nil
-	}
-	return fmt.Errorf("hub oauth return default must be a safe https URL or path")
-}
-
-// sanitizeReturnTo allows same-site relative paths and absolute https URLs whose
-// host matches ReturnDefault's host (the OSAC UI origin). Anything else falls back.
-func sanitizeReturnTo(raw, fallback string) string {
-	if raw == "" {
-		return fallbackOrRoot(fallback)
-	}
-	if strings.HasPrefix(raw, "https://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsRune(raw, '\\') {
-			return fallbackOrRoot(fallback)
+		if rel, err := url.Parse(raw); err == nil && rel.Host == "" && !rel.IsAbs() {
+			return origin.ResolveReference(rel).String()
 		}
-		if !returnHostAllowed(u.Host, fallback) {
-			return fallbackOrRoot(fallback)
-		}
-		return raw
 	}
-	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
-		return fallbackOrRoot(fallback)
-	}
-	if strings.ContainsRune(raw, '\\') || strings.ContainsFunc(raw, unicode.IsControl) {
-		return fallbackOrRoot(fallback)
-	}
-	return raw
-}
-
-func returnHostAllowed(host, fallback string) bool {
-	fu, err := url.Parse(fallback)
-	if err != nil || fu.Scheme != "https" || fu.Host == "" {
-		return false
-	}
-	return strings.EqualFold(host, fu.Host)
-}
-
-func fallbackOrRoot(fallback string) string {
-	if fallback == "" {
-		return "/"
-	}
-	if strings.HasPrefix(fallback, "https://") {
-		u, err := url.Parse(fallback)
-		if err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && !strings.ContainsRune(fallback, '\\') {
-			return fallback
-		}
-		return "/"
-	}
-	if strings.HasPrefix(fallback, "/") && !strings.HasPrefix(fallback, "//") &&
-		!strings.ContainsRune(fallback, '\\') && !strings.ContainsFunc(fallback, unicode.IsControl) {
-		return fallback
-	}
-	return "/"
+	return fallback
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

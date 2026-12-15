@@ -65,7 +65,7 @@ type Config struct {
 	AuthUserHeader   string
 	AuthEmailHeader  string
 	AuthGroupsHeader string
-	// HubAPIURL is the hub's Kubernetes API server, used for one call only: a
+	// HubAPIURL is the hub's Kubernetes API server, used for the
 	// SelfSubjectAccessReview with the caller's own token that decides
 	// isProviderAdmin. In a pod it defaults to the in-cluster address.
 	HubAPIURL string
@@ -180,7 +180,7 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Config, error)
 	fs.StringVar(&cfg.HubOAuthClientSecret, "hub-oauth-client-secret", env.str("HUB_OAUTH_CLIENT_SECRET", ""), "Hub OAuthClient secret")
 	fs.StringVar(&cfg.HubOAuthIdP, "hub-oauth-idp", env.str("HUB_OAUTH_IDP", "osac"), "Hub identity provider name for silent SSO")
 	fs.StringVar(&cfg.HubOAuthRedirectURL, "hub-oauth-redirect-url", env.str("HUB_OAUTH_REDIRECT_URL", ""), "Public BFF callback URL (.../oauth/callback)")
-	fs.StringVar(&cfg.HubOAuthReturnDefault, "hub-oauth-return-default", env.str("HUB_OAUTH_RETURN_DEFAULT", ""), "Default return URL/path after hub OAuth callback")
+	fs.StringVar(&cfg.HubOAuthReturnDefault, "hub-oauth-return-default", env.str("HUB_OAUTH_RETURN_DEFAULT", ""), "Absolute HTTPS OSAC UI return URL after the hub OAuth callback")
 	fs.StringVar(&logLevel, "log-level", env.str("LOG_LEVEL", "info"), "Log level: debug, info, warn, error")
 
 	if err := fs.Parse(args); err != nil {
@@ -220,6 +220,9 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Config, error)
 	}
 	if filled != 0 && filled != len(hubOAuthParts) {
 		return Config{}, fmt.Errorf("hub-oauth-url, hub-oauth-client-id, hub-oauth-redirect-url, and hub-oauth-return-default must be set together")
+	}
+	if filled != 0 && !cfg.PluginEnabled() {
+		return Config{}, fmt.Errorf("hub oauth requires OSAC plugin authentication")
 	}
 	for name, v := range map[string]string{"auth-token-header": cfg.AuthTokenHeader, "auth-user-header": cfg.AuthUserHeader, "backend-address": cfg.BackendAddress} {
 		if strings.TrimSpace(v) == "" {

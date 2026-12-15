@@ -9,23 +9,35 @@ func TestTokenCacheExpiry(t *testing.T) {
 	c := NewTokenCache()
 	now := time.Unix(1000, 0)
 	c.now = func() time.Time { return now }
-	c.Set("sub", "tok", time.Minute)
-	if got, ok := c.Get("sub"); !ok || got != "tok" {
+	caller := Caller{Subject: "sub", Username: "user"}
+	c.Set(caller, "tok", time.Minute)
+	if got, ok := c.Get(caller); !ok || got != "tok" {
 		t.Fatalf("Get = %q %v", got, ok)
 	}
 	now = now.Add(2 * time.Minute)
-	if _, ok := c.Get("sub"); ok {
+	if _, ok := c.Get(caller); ok {
 		t.Fatal("expected expired")
 	}
 }
 
-func TestSubjectKeyStable(t *testing.T) {
-	a := SubjectKey("Provider-Admin")
-	b := SubjectKey("provider-admin")
-	if a == "" || a != b {
-		t.Fatalf("SubjectKey unstable: %q %q", a, b)
+func TestTokenCacheSeparatesCallers(t *testing.T) {
+	c := NewTokenCache()
+	caller := Caller{Subject: "sub", Username: "Provider-admin"}
+	c.Set(caller, "tok", time.Minute)
+	for _, other := range []Caller{
+		{Subject: "other", Username: "Provider-admin"},
+		{Subject: "sub", Username: "provider-admin"},
+	} {
+		if _, ok := c.Get(other); ok {
+			t.Fatalf("returned a token for a different caller: %+v", other)
+		}
 	}
-	if SubjectKey("other") == a {
-		t.Fatal("different users must differ")
+	c.Invalidate(caller, "prior-token")
+	if _, ok := c.Get(caller); !ok {
+		t.Fatal("removed a newer token after an older token was rejected")
+	}
+	c.Invalidate(caller, "tok")
+	if _, ok := c.Get(caller); ok {
+		t.Fatal("retained the rejected token")
 	}
 }

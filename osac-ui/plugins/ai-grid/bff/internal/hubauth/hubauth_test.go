@@ -33,10 +33,12 @@ func TestSanitizeReturnTo(t *testing.T) {
 	}{
 		{"", fb, fb},
 		{"", "", "/"},
-		{"/plugins/ai-grid", fb, "/plugins/ai-grid"},
+		{"/plugins/ai-grid?tab=monitoring#panel", fb, "https://ui.example.com/plugins/ai-grid?tab=monitoring#panel"},
 		{"//evil", fb, fb},
 		{"https://ui.example.com/plugins/ai-grid", fb, "https://ui.example.com/plugins/ai-grid"},
 		{"https://evil.example.com/phish", fb, fb},
+		{"https://ui.example.com:9443/plugins/ai-grid", fb, fb},
+		{"https://attacker@ui.example.com/plugins/ai-grid", fb, fb},
 		{"http://insecure", fb, fb},
 		{"javascript:alert(1)", fb, fb},
 	}
@@ -59,6 +61,9 @@ func TestIdentitiesMatch(t *testing.T) {
 	}
 	if identitiesMatch("alice", "other:alice", "osac") {
 		t.Fatal("wrong idp prefix")
+	}
+	if identitiesMatch("Alice", "alice", "osac") {
+		t.Fatal("distinct usernames must not match")
 	}
 }
 
@@ -92,7 +97,8 @@ func TestHandleStatusAndCallback(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth?returnTo="+url.QueryEscape("https://ui.example.com/plugins/ai-grid"), nil)
 	rec := httptest.NewRecorder()
-	svc.HandleStatus(rec, req, "provider-admin")
+	caller := Caller{Subject: "test-osac-id", Username: "provider-admin"}
+	svc.HandleStatus(rec, req, caller)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status code = %d body %s", rec.Code, rec.Body.String())
 	}
@@ -122,15 +128,20 @@ func TestHandleStatusAndCallback(t *testing.T) {
 	if loc != "https://ui.example.com/plugins/ai-grid" {
 		t.Fatalf("Location = %q", loc)
 	}
-	tok, ok := svc.HubToken(SubjectKey("provider-admin"))
+	tok, ok := svc.HubToken(caller)
 	if !ok || tok != "sha256~hubtoken" {
 		t.Fatalf("HubToken = %q %v", tok, ok)
 	}
 
 	rec2 := httptest.NewRecorder()
-	svc.HandleStatus(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), "provider-admin")
+	svc.HandleStatus(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), caller)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("second status = %d", rec2.Code)
+	}
+	replay := httptest.NewRecorder()
+	svc.HandleCallback(replay, cb)
+	if replay.Code != http.StatusBadRequest {
+		t.Fatalf("callback state was reusable: %d", replay.Code)
 	}
 }
 
@@ -151,7 +162,7 @@ func TestHandleCallbackRejectsIdentityMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	svc.HandleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), "alice")
+	svc.HandleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), Caller{Subject: "alice-id", Username: "alice"})
 	var body AuthRequired
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	state, _ := url.Parse(body.AuthorizationURL)
@@ -160,7 +171,7 @@ func TestHandleCallbackRejectsIdentityMismatch(t *testing.T) {
 	if cbRec.Code != http.StatusForbidden {
 		t.Fatalf("got %d %s", cbRec.Code, cbRec.Body.String())
 	}
-	if _, ok := svc.HubToken(SubjectKey("alice")); ok {
+	if _, ok := svc.HubToken(Caller{Subject: "alice-id", Username: "alice"}); ok {
 		t.Fatal("must not cache on mismatch")
 	}
 }
@@ -184,7 +195,7 @@ func TestPendingFlowExpiry(t *testing.T) {
 	}
 	now := time.Unix(1000, 0)
 	svc.now = func() time.Time { return now }
-	svc.putFlow("s1", pendingFlow{Verifier: "v", Subject: "sub", ReturnTo: "/"})
+	svc.putFlow("s1", pendingFlow{Verifier: "v", Caller: Caller{Subject: "sub", Username: "test-user"}, ReturnTo: "/"})
 	now = now.Add(flowTTL + time.Second)
 	if _, ok := svc.takeFlow("s1"); ok {
 		t.Fatal("expected expired flow")
@@ -197,7 +208,7 @@ func TestDisabledHubAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	svc.HandleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), "tok")
+	svc.HandleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), Caller{})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("disabled status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -225,6 +236,42 @@ func TestNewRequiresAPIURL(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "hub API URL") {
 		t.Fatalf("expected hub API URL required, got %v", err)
+	}
+}
+
+type oauthRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f oauthRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOAuthExchangeDoesNotFollowRedirects(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: oauthRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "oauth.example" {
+			t.Errorf("token request redirected off the configured OAuth origin: %s", r.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": []string{"https://other.example/token"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})}
+	svc, err := New(Config{
+		OAuthURL:      "https://oauth.example",
+		ClientID:      "grid",
+		RedirectURL:   "https://grid.example/oauth/callback",
+		ReturnDefault: "https://ui.example/monitoring",
+		APIURL:        "https://api.example",
+		HTTPClient:    client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.exchangeCode(t.Context(), "fixture-code", "fixture-verifier"); err == nil {
+		t.Fatal("redirect yielded a token")
+	}
+	if calls != 1 {
+		t.Fatalf("issued %d token requests, want 1", calls)
 	}
 }
 
