@@ -57,11 +57,12 @@ returning to the tab.
 
 Tenants, Models, Subscriptions and Clusters default to `provider`. In a Vite
 development build, set `models: fulfillment` to browse Models in the list,
-details, and subscription selectors through the OSAC `/api/fulfillment` proxy.
-The same switch enables model deployment and editing against public Fulfillment
-fixtures. The plugin pauses subscription writes and model deletion while Models
-and Subscriptions use different API sources. The plugin reports invalid or
-unavailable sources and prevents affected API requests. Perses uses
+details, Overview and subscription selectors through the OSAC
+`/api/fulfillment` proxy. The same switch enables model deployment, editing and
+deletion against public Fulfillment fixtures.
+The plugin pauses subscription writes while those workflows use different API sources.
+The plugin reports
+invalid or unavailable sources and prevents affected API requests. Perses uses
 its own configuration and relay.
 
 The development Models switch also enables the deploy wizard. It reads eligible
@@ -75,6 +76,27 @@ stays on the provider path until the merged MaaS service, placement explanations
 hardware, and policy behavior are
 verified. Fulfillment writes with an uncertain outcome stay recorded at their
 source for reconciliation. The console never replays them against the provider.
+
+To test public Tenant lookups in a development plugin, set `tenants: fulfillment`
+and provide `tenantOrganizationIds` as a one-to-one map from public OSAC tenant
+IDs to provider organization IDs. Use fixture records with independently verified
+IDs. Monitoring and provider subscription writes keep provider organization IDs. The console never matches names or domains to infer
+a mapping. Subscription customer links require an authorized public Get for the
+mapped tenant. Production remains on provider Tenants until deployment checks
+verify access, identity mapping, and subscriber inference. See the
+[tenant migration verification runbook](tools/tenant-migration/README.md).
+
+In a development plugin, set `subscriptions: fulfillment` to read subscription
+lists, details, and model references from public Fulfillment. Public subscriptions
+identify their customer by OSAC Tenant ID. The page shows the ID when no public
+tenant directory entry is mapped. Model links and subscription references are
+available when Models and Subscriptions use the same API source.
+
+Create, edit, and delete are available in development when Tenants, Models,
+and Subscriptions all use Fulfillment, subscription writes are unpaused, and
+the subscription's customer has a verified tenant mapping. Writes are checked
+against the public API after saving. Production subscription traffic stays on
+the provider pending authorization, policy and workflow verification.
 
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator

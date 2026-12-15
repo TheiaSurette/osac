@@ -632,6 +632,29 @@ const subscriptionReply = (path: string) => {
   return unexpectedRequest(path);
 };
 
+it.each(['provider', 'fulfillment'])(
+  'keeps the subscription model selector closed with mixed sources and %s organizations',
+  async (tenants) => {
+    apiRouting = JSON.stringify({
+      models: 'fulfillment',
+      tenants,
+      tenantOrganizationIds: { 'tenant-a': 'customer-id' },
+    });
+    const requests = setup(`${subscriptionsUrl}/create`, true, subscriptionReply);
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeVisible();
+    expect(requests).not.toContain(`${modelsRpc}/List`);
+    expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+  },
+);
+
+it('does not resolve provider subscription references through the public model catalog', async () => {
+  apiRouting = fulfillmentRouting;
+  const requests = setup(subscriptionsUrl, true, subscriptionReply);
+  expect(await screen.findByRole('link', { name: 'engineering' })).toBeVisible();
+  expect(requests).not.toContain(`${modelsRpc}/List`);
+  expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+});
+
 it.each([
   '/organizations',
   '/clusters',

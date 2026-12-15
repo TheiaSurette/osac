@@ -3,12 +3,14 @@
 // Tenants/List for the organization select. Reads poll as the Clusters and Models pages do
 // (useClusters.ts); writes are sent from the app root (useBackgroundWrites), which refetches every
 // Subscriptions query once they land.
-import { useMemo } from 'react';
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { skipToken } from '@tanstack/react-query';
 import { create as createMessage, toJsonString, type MessageInitShape } from '@bufbuild/protobuf';
 import { callUnaryMethod, useQuery, useTransport } from '@connectrpc/connect-query';
 import { useBackgroundWrites } from '../../notifications/useBackgroundWrites';
 import { sentSubscriptionFields } from '../../notifications/writeFields';
-import type { Subscription } from '../../gen/ai_grid/v1/subscription_type_pb';
+import { SubscriptionSchema, type Subscription } from '../../gen/ai_grid/v1/subscription_type_pb';
 import {
   SubscriptionsCreateRequestSchema,
   type SubscriptionsGetResponse,
@@ -22,40 +24,33 @@ import {
   list,
   update,
 } from '../../gen/ai_grid/v1/subscriptions_service-Subscriptions_connectquery';
-import type { Tenant } from '../../gen/ai_grid/v1/tenant_type_pb';
-import type { TenantsListResponse } from '../../gen/ai_grid/v1/tenants_service_pb';
-import { list as listTenants } from '../../gen/ai_grid/v1/tenants_service-Tenants_connectquery';
 import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters';
 import { displayNameOf } from '../models/modelView';
 import { changingSubscriptionInfoOf, changingSubscriptionOf } from './subscriptionText';
+import { FulfillmentDirectoryContext } from '../organizations/tenantDirectory';
+import { fulfillmentSubscriptionWrites } from './fulfillmentSubscriptionWrites';
+import { useSubscriptionReadTransport, useSubscriptionWriteTransport } from './subscriptionReadTransport';
+import { useFulfillmentSubscription, useFulfillmentSubscriptionList } from './useFulfillmentSubscriptionReads';
 
 const subscriptionItems = (answer: SubscriptionsListResponse | undefined) => answer?.items ?? [];
 const subscriptionInfo = (answer: SubscriptionsGetResponse | undefined) => (answer?.object ? answer : undefined);
-const tenantItems = (answer: TenantsListResponse | undefined) => answer?.items ?? [];
 
 /** The subscriptions in the answer still changing (changingSubscriptionOf); undefined when none is. */
 const anyUnsettled = (answer: SubscriptionsListResponse) =>
   answer.items.map(changingSubscriptionOf).filter(Boolean).join('\n') || undefined;
 
 /** Every subscription, from Subscriptions/List. */
-export const useSubscriptionList = (): Loaded<Subscription[]> =>
-  useLoaded(useQuery(list, {}, useLoadOptions(anyUnsettled)), subscriptionItems);
+export const useSubscriptionList = (): Loaded<Subscription[]> => {
+  const transport = useSubscriptionReadTransport();
+  const provider = useLoaded(
+    useQuery(list, transport ? skipToken : {}, useLoadOptions(anyUnsettled)),
+    subscriptionItems,
+  );
+  const fulfillment = useFulfillmentSubscriptionList(transport);
+  return transport ? fulfillment : provider;
+};
 
 export { useModelsByIds } from '../models/useModels';
-
-/** Every organization, from Tenants/List: the organization select, and the organizations' names. */
-export const useTenantList = (): Loaded<Tenant[]> =>
-  useLoaded(useQuery(listTenants, {}, useLoadOptions()), tenantItems);
-
-/**
- * The organizations, and whether they are `known`: listed without an error since the page mounted
- * (Loaded's `fresh`). A list the cache kept from an earlier page may predate an organization
- * created since, so only a known list may call an organization missing (isOrganizationMissing).
- */
-export const useOrganizations = (): Loaded<Tenant[]> & { known: boolean } => {
-  const organizations = useTenantList();
-  return { ...organizations, known: organizations.fresh && !organizations.error };
-};
 
 /**
  * One subscription with its auth policies and model registrations, from Subscriptions/Get. By
@@ -68,8 +63,12 @@ export const useSubscription = (
   id: string,
   { poll = false }: { poll?: boolean } = {},
 ): Loaded<SubscriptionsGetResponse | undefined> => {
-  const options = useLoadOptions(changingSubscriptionInfoOf, false);
-  return useLoaded(useQuery(get, { id }, poll ? options : { retry: false, refetchInterval: false }), subscriptionInfo);
+  const polling = useLoadOptions(changingSubscriptionInfoOf, false);
+  const options = poll ? polling : ({ retry: false, refetchInterval: false } as const);
+  const transport = useSubscriptionReadTransport();
+  const provider = useLoaded(useQuery(get, transport ? skipToken : { id }, options), subscriptionInfo);
+  const fulfillment = useFulfillmentSubscription(transport, id, options);
+  return transport ? fulfillment : provider;
 };
 
 /**
@@ -81,6 +80,23 @@ export const useSubscription = (
 export const useSubscriptionWrites = () => {
   const transport = useTransport();
   const { submitWrite } = useBackgroundWrites();
+  const publicRead = useSubscriptionReadTransport();
+  const publicTransport = useSubscriptionWriteTransport();
+  const directory = useContext(FulfillmentDirectoryContext);
+  const tenantCheck = useRef<AbortController>(undefined);
+  useLayoutEffect(() => () => tenantCheck.current?.abort(), [publicTransport, directory]);
+  const beginTenantCheck = useCallback(() => {
+    tenantCheck.current?.abort();
+    tenantCheck.current = new AbortController();
+    return tenantCheck.current.signal;
+  }, []);
+  const publicWrites = useMemo(
+    () =>
+      publicTransport && directory
+        ? fulfillmentSubscriptionWrites(publicTransport, directory.tenantOrganizationIds, submitWrite)
+        : undefined,
+    [publicTransport, directory, submitWrite],
+  );
   return useMemo(
     () => ({
       /**
@@ -94,6 +110,16 @@ export const useSubscriptionWrites = () => {
         organization?: string,
         requestToken: string = crypto.randomUUID(),
       ) => {
+        if (publicRead) {
+          if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
+          return publicWrites.create(
+            createMessage(SubscriptionSchema, request.object),
+            name,
+            beginTenantCheck(),
+            draft,
+            organization,
+          );
+        }
         // One token per create: the form passes the same one for each submit (a first send whose
         // outcome the form couldn't tell may have landed), and a retry of a lost answer resends it.
         const sent = createMessage(SubscriptionsCreateRequestSchema, { ...request, requestToken });
@@ -114,8 +140,17 @@ export const useSubscriptionWrites = () => {
           (response) => response.object?.id,
         );
       },
-      updateSubscription: (request: MessageInitShape<typeof SubscriptionsUpdateRequestSchema>, name: string) =>
-        submitWrite(
+      updateSubscription: (request: MessageInitShape<typeof SubscriptionsUpdateRequestSchema>, name: string) => {
+        if (publicRead) {
+          if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
+          return publicWrites.update(
+            createMessage(SubscriptionSchema, request.object),
+            request.updateMask?.paths ?? [],
+            name,
+            beginTenantCheck(),
+          );
+        }
+        return submitWrite(
           {
             subject: 'subscription',
             op: 'update',
@@ -125,9 +160,14 @@ export const useSubscriptionWrites = () => {
             expected: sentSubscriptionFields(request.object, request.updateMask?.paths),
           },
           () => callUnaryMethod(transport, update, request),
-        ),
-      deleteSubscription: (subscription: Subscription) =>
-        submitWrite(
+        );
+      },
+      deleteSubscription: (subscription: Subscription) => {
+        if (publicRead) {
+          if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
+          return publicWrites.delete(subscription, displayNameOf(subscription), beginTenantCheck());
+        }
+        return submitWrite(
           { subject: 'subscription', op: 'delete', id: subscription.id, name: displayNameOf(subscription) },
           // The version read; the backend refuses a stale one (zero would skip the check).
           () =>
@@ -135,10 +175,15 @@ export const useSubscriptionWrites = () => {
               id: subscription.id,
               resourceVersion: subscription.metadata?.version ?? 0,
             }),
-        ),
+        );
+      },
       /** The subscription as the backend has it now, for a retry after a failed delete. */
-      reload: async (id: string) => (await callUnaryMethod(transport, get, { id })).object,
+      reload: async (id: string) => {
+        if (!publicRead) return (await callUnaryMethod(transport, get, { id })).object;
+        if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
+        return publicWrites.reload(id);
+      },
     }),
-    [transport, submitWrite],
+    [transport, publicRead, publicWrites, submitWrite, beginTenantCheck],
   );
 };

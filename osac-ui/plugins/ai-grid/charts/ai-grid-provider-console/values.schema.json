@@ -96,6 +96,11 @@
                 "models": { "enum": ["provider", "fulfillment"] },
                 "subscriptions": { "enum": ["provider", "fulfillment"] },
                 "clusters": { "enum": ["provider", "fulfillment"] },
+                "tenantOrganizationIds": {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": { "type": "string", "minLength": 1 }
+                },
                 "writesPaused": {
                   "type": "array",
                   "uniqueItems": true,
