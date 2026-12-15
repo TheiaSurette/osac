@@ -78,17 +78,14 @@ export const fulfillmentSubscriptionWrites = (
   transport: Transport,
   mappings: Readonly<Record<string, string>>,
   submitWrite: BackgroundWritesValue['submitWrite'],
-  beginTenantCheck: () => AbortSignal,
 ) => {
-  const verifyTenant = async (object: Subscription) => {
-    const signal = beginTenantCheck();
-    await verifySubscriptionTenant(transport, mappings, object.spec?.organization?.id ?? '', signal);
-    return signal;
-  };
+  const verifyTenant = (object: Subscription, signal: AbortSignal) =>
+    verifySubscriptionTenant(transport, mappings, object.spec?.organization?.id ?? '', signal);
 
   return {
-    create: async (object: Subscription, name: string, draft?: unknown, organization?: string) => {
-      (await verifyTenant(object)).throwIfAborted();
+    create: async (object: Subscription, name: string, signal: AbortSignal, draft?: unknown, organization?: string) => {
+      await verifyTenant(object, signal);
+      signal.throwIfAborted();
       const expected = sentSubscriptionFields(object);
       return submitWrite(
         {
@@ -107,10 +104,11 @@ export const fulfillmentSubscriptionWrites = (
         },
       );
     },
-    update: async (object: Subscription, paths: string[], name: string) => {
+    update: async (object: Subscription, paths: string[], name: string, signal: AbortSignal) => {
       const version = versionOf(object);
       if (!paths.length) throw new ConnectError('No subscription changes to save.', Code.InvalidArgument);
-      (await verifyTenant(object)).throwIfAborted();
+      await verifyTenant(object, signal);
+      signal.throwIfAborted();
       const expected = sentSubscriptionFields(object, paths);
       const publicObject = toPublic(object);
       // Write only the changed values, even for subfields of spec. Keep the tenant ID for the
@@ -145,9 +143,10 @@ export const fulfillmentSubscriptionWrites = (
         },
       );
     },
-    delete: async (object: Subscription, name: string) => {
+    delete: async (object: Subscription, name: string, signal: AbortSignal) => {
       const version = versionOf(object);
-      (await verifyTenant(object)).throwIfAborted();
+      await verifyTenant(object, signal);
+      signal.throwIfAborted();
       return submitWrite(
         { subject: 'subscription', op: 'delete', origin: 'fulfillment', id: object.id, name, version },
         async () => {

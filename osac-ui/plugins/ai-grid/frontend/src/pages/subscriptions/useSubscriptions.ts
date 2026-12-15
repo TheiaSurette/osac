@@ -3,7 +3,7 @@
 // Tenants/List for the organization select. Reads poll as the Clusters and Models pages do
 // (useClusters.ts); writes are sent from the app root (useBackgroundWrites), which refetches every
 // Subscriptions query once they land.
-import { useContext, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { skipToken } from '@tanstack/react-query';
 import { create as createMessage, toJsonString, type MessageInitShape } from '@bufbuild/protobuf';
@@ -85,14 +85,15 @@ export const useSubscriptionWrites = () => {
   const directory = useContext(FulfillmentDirectoryContext);
   const tenantCheck = useRef<AbortController>(undefined);
   useLayoutEffect(() => () => tenantCheck.current?.abort(), [publicTransport, directory]);
+  const beginTenantCheck = useCallback(() => {
+    tenantCheck.current?.abort();
+    tenantCheck.current = new AbortController();
+    return tenantCheck.current.signal;
+  }, []);
   const publicWrites = useMemo(
     () =>
       publicTransport && directory
-        ? fulfillmentSubscriptionWrites(publicTransport, directory.tenantOrganizationIds, submitWrite, () => {
-            tenantCheck.current?.abort();
-            tenantCheck.current = new AbortController();
-            return tenantCheck.current.signal;
-          })
+        ? fulfillmentSubscriptionWrites(publicTransport, directory.tenantOrganizationIds, submitWrite)
         : undefined,
     [publicTransport, directory, submitWrite],
   );
@@ -111,7 +112,13 @@ export const useSubscriptionWrites = () => {
       ) => {
         if (publicRead) {
           if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
-          return publicWrites.create(createMessage(SubscriptionSchema, request.object), name, draft, organization);
+          return publicWrites.create(
+            createMessage(SubscriptionSchema, request.object),
+            name,
+            beginTenantCheck(),
+            draft,
+            organization,
+          );
         }
         // One token per create: the form passes the same one for each submit (a first send whose
         // outcome the form couldn't tell may have landed), and a retry of a lost answer resends it.
@@ -140,6 +147,7 @@ export const useSubscriptionWrites = () => {
             createMessage(SubscriptionSchema, request.object),
             request.updateMask?.paths ?? [],
             name,
+            beginTenantCheck(),
           );
         }
         return submitWrite(
@@ -157,7 +165,7 @@ export const useSubscriptionWrites = () => {
       deleteSubscription: (subscription: Subscription) => {
         if (publicRead) {
           if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
-          return publicWrites.delete(subscription, displayNameOf(subscription));
+          return publicWrites.delete(subscription, displayNameOf(subscription), beginTenantCheck());
         }
         return submitWrite(
           { subject: 'subscription', op: 'delete', id: subscription.id, name: displayNameOf(subscription) },
@@ -176,6 +184,6 @@ export const useSubscriptionWrites = () => {
         return publicWrites.reload(id);
       },
     }),
-    [transport, publicRead, publicWrites, submitWrite],
+    [transport, publicRead, publicWrites, submitWrite, beginTenantCheck],
   );
 };
