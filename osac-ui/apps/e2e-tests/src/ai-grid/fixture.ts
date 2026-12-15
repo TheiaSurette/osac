@@ -224,7 +224,9 @@ export const test = base.extend<{ grid: GridFixture }>({
           const { id } = JSON.parse(
             url.searchParams.get('message') ?? request.postData() ?? '{}',
           ) as { id?: string };
-          if (id !== organization.id) throw new Error(`Unexpected organization ID ${id}`);
+          if (id !== organization.id) {
+            throw new Error(`Unexpected organization ID ${id}`);
+          }
           return route.fulfill({ json: { object: organization } });
         }
         case `${provider}/ai_grid.v1.Models/ListPlacementClusters`:
