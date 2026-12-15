@@ -2,6 +2,7 @@ import { useMemo, type PropsWithChildren } from 'react';
 import { FulfillmentDirectoryContext } from '../pages/organizations/tenantDirectory';
 import { createConsoleTransport } from '../api/connect/transport';
 import { ModelReadTransportContext, ModelWriteTransportContext } from '../pages/models/modelReadTransport';
+import { SubscriptionReadTransportContext } from '../pages/subscriptions/subscriptionReadTransport';
 import { type ApiRouting, guardApiRouting } from './apiRouting';
 import { FulfillmentTransportContext } from './fulfillmentTransport';
 
@@ -32,7 +33,11 @@ const FulfillmentTransportProvider = ({ children, checkSession, routing }: Props
       <FulfillmentDirectoryContext.Provider value={directory}>
         <ModelReadTransportContext.Provider value={routing.models === 'fulfillment' ? transport : undefined}>
           <ModelWriteTransportContext.Provider value={routing.models === 'fulfillment' ? transport : undefined}>
-            {children}
+            <SubscriptionReadTransportContext.Provider
+              value={routing.subscriptions === 'fulfillment' ? transport : undefined}
+            >
+              {children}
+            </SubscriptionReadTransportContext.Provider>
           </ModelWriteTransportContext.Provider>
         </ModelReadTransportContext.Provider>
       </FulfillmentDirectoryContext.Provider>

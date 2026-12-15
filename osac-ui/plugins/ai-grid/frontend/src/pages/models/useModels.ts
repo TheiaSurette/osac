@@ -30,6 +30,8 @@ import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters'
 import type { ModelDraft } from './modelDraft';
 import { createRequestOf, updateRequestOf, type ModelInput } from './modelRequests';
 import { changingOf, titleOf, toModelView, type ModelView } from './modelView';
+import { useSubscriptionReadTransport } from '../subscriptions/subscriptionReadTransport';
+import { useFulfillmentSubscriptionList } from '../subscriptions/useFulfillmentSubscriptionReads';
 import { useModelReadTransport, useModelWriteTransport } from './modelReadTransport';
 import { fulfillmentCreateRequestOf, loadFulfillmentPlacementClusters } from './fulfillmentModelCreate';
 import { useFulfillmentModel, useFulfillmentModelList } from './useFulfillmentModelReads';
@@ -240,5 +242,13 @@ export const usingModelFilter = (id: string) =>
   /^[a-z0-9-]+$/.test(id) ? `this.spec.model_refs.exists(r, r.model_id == "${id}")` : 'false';
 
 /** The subscriptions that use the model, from Subscriptions/List; loaded once. */
-export const useSubscriptionsUsingModel = (id: string): Loaded<Subscription[]> =>
-  useLoaded(useQuery(listSubscriptions, { filter: usingModelFilter(id) }, { retry: false }), subscriptionItems);
+export const useSubscriptionsUsingModel = (id: string): Loaded<Subscription[]> => {
+  const transport = useSubscriptionReadTransport();
+  const filter = usingModelFilter(id);
+  const provider = useLoaded(
+    useQuery(listSubscriptions, transport ? skipToken : { filter }, { retry: false }),
+    subscriptionItems,
+  );
+  const fulfillment = useFulfillmentSubscriptionList(transport, filter);
+  return transport ? fulfillment : provider;
+};
