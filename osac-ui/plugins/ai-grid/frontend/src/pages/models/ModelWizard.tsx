@@ -38,7 +38,12 @@ import { PageHeader } from '../../components/PageHeader';
 import { ReadOnlyField } from '../../components/ReadOnlyField';
 import { useConsoleSession } from '../../context/useConsoleSession';
 import { useConfirmDiscard } from '../../hooks/useConfirmDiscard';
-import { fieldMessage, modelFieldsSchema, requireImageWithoutNvidia } from '../../validation';
+import {
+  fieldMessage,
+  fulfillmentModelFieldsSchema,
+  modelFieldsSchema,
+  requireImageWithoutNvidia,
+} from '../../validation';
 import { ModelScalingFields } from './fields/ModelScalingFields';
 import { modelScalingOf, type ModelScalingFieldsValue } from './fulfillmentModelCreate';
 import { useModelWriteTransport } from './modelReadTransport';
@@ -210,6 +215,8 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   const editing = !!model;
   const writeTransport = useModelWriteTransport();
   const fulfillmentCreate = !!writeTransport && !editing;
+  const fieldsSchema = writeTransport ? fulfillmentModelFieldsSchema : modelFieldsSchema;
+  const minimumReplicas = writeTransport ? 0 : 1;
   // A deploy the backend refused after the wizard had left reopens it (the toast's ?draft= link)
   // with exactly what was submitted, on Review, with the refusal as the form's error.
   const { draftOf } = useBackgroundWrites();
@@ -400,12 +407,8 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   const [requestLeave, discardModal] = useConfirmDiscard(isDirty && !saving, leave);
 
   // Every field this checks is required, so a field the user left empty says so.
-  const shownError = (field: keyof typeof modelFieldsSchema.shape, value: string, parse?: (text: string) => unknown) =>
-    !touched.has(field)
-      ? undefined
-      : value.trim()
-        ? fieldMessage(modelFieldsSchema.shape[field], value, parse)
-        : 'Required';
+  const shownError = (field: keyof typeof fieldsSchema.shape, value: string, parse?: (text: string) => unknown) =>
+    !touched.has(field) ? undefined : value.trim() ? fieldMessage(fieldsSchema.shape[field], value, parse) : 'Required';
   // The deploy wizard's limits apply to a value an edit sets, not to one the model already has,
   // which the backend took.
   const kept = (value: string, stored: string | undefined) => editing && value.trim() === (stored ?? '');
@@ -431,7 +434,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
     ? undefined
     : imageMissing
       ? 'Required'
-      : fieldMessage(modelFieldsSchema.shape.runtimeImage, runtimeImage);
+      : fieldMessage(fieldsSchema.shape.runtimeImage, runtimeImage);
   const replicasError = shownError('replicas', replicas, Number);
   // A model deployed without a CPU or memory request keeps none until one is entered.
   const cpuRequired = !own || own.cpu !== undefined;
@@ -445,7 +448,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   const cpuError = resourceError('cpu', cpu, cpuRequired, model?.cpu);
   const memoryError = resourceError('memory', memory, memoryRequired, model?.memory);
   const resourceValid = (field: 'cpu' | 'memory', value: string, required: boolean, stored?: string) =>
-    kept(value, stored) || (value.trim() === '' ? !required : modelFieldsSchema.shape[field].safeParse(value).success);
+    kept(value, stored) || (value.trim() === '' ? !required : fieldsSchema.shape[field].safeParse(value).success);
   // Hardware with an accelerator needs at least one: without it the model can't use the hardware.
   const acceleratorsValid =
     /^\d+$/.test(accelerators) && Number(accelerators) >= 1 && Number(accelerators) <= MAX_ACCELERATORS;
@@ -458,28 +461,28 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
           ? undefined
           : `Enter a number from 1 to ${MAX_ACCELERATORS}.`;
   const sourceValid =
-    kept(modelUri, model?.modelUri) || modelFieldsSchema.pick({ modelUri: true }).safeParse({ modelUri }).success;
+    kept(modelUri, model?.modelUri) || fieldsSchema.pick({ modelUri: true }).safeParse({ modelUri }).success;
   // The source is checked above; an edit checks the fields it can change, each as Deploy does.
   const runtimeValid = !/\s/.test(runtime.trim());
   const deploymentValid = editing
-    ? modelFieldsSchema
+    ? fieldsSchema
         .pick({ displayName: true, description: true })
         .safeParse({ displayName: input.displayName, description: input.description }).success &&
-      modelFieldsSchema.shape.runtimeImage.safeParse(input.runtimeImage).success &&
+      fieldsSchema.shape.runtimeImage.safeParse(input.runtimeImage).success &&
       !imageMissing &&
       resourceValid('cpu', cpu, cpuRequired, model?.cpu) &&
       resourceValid('memory', memory, memoryRequired, model?.memory) &&
       (!accelerator || acceleratorsKept || acceleratorsValid) &&
       (!replicasEditable ||
         replicas === start.replicas ||
-        (replicas !== '' && modelFieldsSchema.shape.replicas.safeParse(input.replicas).success))
+        (replicas !== '' && fieldsSchema.shape.replicas.safeParse(input.replicas).success))
     : hardware !== undefined &&
       (fulfillmentCreate && autoscale
         ? !!scaling
-        : replicas !== '' && modelFieldsSchema.shape.replicas.safeParse(input.replicas).success) &&
+        : replicas !== '' && fieldsSchema.shape.replicas.safeParse(input.replicas).success) &&
       (!fulfillmentCreate || runtimeValid) &&
       (!accelerator || acceleratorsValid) &&
-      modelFieldsSchema
+      fieldsSchema
         .omit({ locations: true, replicas: true })
         .strip()
         .superRefine(requireImageWithoutNvidia)
@@ -854,7 +857,9 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
                   isRequired
                 />
                 <Help id="model-uri-help" error={modelUriError}>
-                  For example, hf://org/model, oci://registry/model:tag, s3://bucket/path, or pvc://claim/path.
+                  {writeTransport
+                    ? 'For example, hf://org/model or https://models.example/model.'
+                    : 'For example, hf://org/model, oci://registry/model:tag, s3://bucket/path, or pvc://claim/path.'}
                 </Help>
               </FormGroup>
               {model && (
@@ -970,7 +975,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
                   <CountInput
                     id="deployment-replicas"
                     label="Replicas"
-                    min={1}
+                    min={minimumReplicas}
                     max={99}
                     value={replicas}
                     onChange={setReplicas}
@@ -979,7 +984,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
                     validated={replicasError ? 'error' : 'default'}
                   />
                   <Help id="deployment-replicas-help" error={replicasError}>
-                    From 1 to 99.
+                    From {minimumReplicas} to 99.
                   </Help>
                 </FormGroup>
               ) : (

@@ -39,6 +39,7 @@ const initial = {
 interface FixtureOptions {
   writeStatus?: number;
   unresolvedEdit?: boolean;
+  createCollision?: boolean;
   tenantStatus?: number;
   subscriptionsPaused?: boolean;
   finalizer?: boolean;
@@ -96,6 +97,12 @@ const setup = (path: string, options: FixtureOptions = {}) => {
             })
           : Response.json({ code: 'not_found' }, { status: 404 });
       case `${publicApi}.Subscriptions/Create`: {
+        if (options.createCollision) {
+          return Response.json(
+            { code: 'already_exists', message: 'Subscription "research" already exists' },
+            { status: 409 },
+          );
+        }
         const { object } = input as { object: typeof initial };
         subscription = { ...object, metadata: { ...object.metadata, version: 1 }, status: { phase: 'Active' } };
         return Response.json({ object: subscription, authPolicy: { id: 'new-research-policy' } });
@@ -195,10 +202,8 @@ const addOwner = async (user: ReturnType<typeof userEvent.setup>, which: 'group'
   await user.keyboard('{Escape}');
 };
 
-it('creates an unlimited subscription for a verified OSAC tenant and user with its public ID', async () => {
-  const user = userEvent.setup();
-  const messages = setup(`${list}/create`);
-  await user.type(await screen.findByTestId('subscription-name-desc-name'), 'New research');
+const fillNewSubscription = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  await user.type(await screen.findByTestId('subscription-name-desc-name'), name);
   await user.click(await screen.findByRole('combobox', { name: 'Organization' }));
   await user.click(screen.getByRole('option', { name: 'Research organization' }));
   await addOwner(user, 'user', 'runner');
@@ -206,6 +211,12 @@ it('creates an unlimited subscription for a verified OSAC tenant and user with i
   await user.click(screen.getByTestId('toggle-model-granite'));
   await user.click(screen.getByTestId('confirm-add-models'));
   await user.click(screen.getByRole('checkbox', { name: 'Unlimited access for granite' }));
+};
+
+it('creates an unlimited subscription for a verified OSAC tenant and user with its public ID', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/create`);
+  await fillNewSubscription(user, 'New research');
   await user.type(screen.getByRole('spinbutton', { name: 'Inference priority' }), '3');
 
   await addOwner(user, 'group', 'other/team');
@@ -235,6 +246,22 @@ it('creates an unlimited subscription for a verified OSAC tenant and user with i
     method: `${publicApi}.Subscriptions/Get`,
     input: { id: 'new-research' },
   });
+});
+
+it('links to the existing public subscription after an ID conflict without claiming the create succeeded', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/create`, { createCollision: true });
+  const organization = await screen.findByRole('combobox', { name: 'Organization' });
+  expect(organization).toHaveValue('');
+  await fillNewSubscription(user, 'Research');
+  await user.click(screen.getByRole('button', { name: 'Create subscription' }));
+
+  const collision = await screen.findByRole('link', { name: 'research' });
+  expect(collision).toHaveAttribute('href', `${list}/view/research`);
+  expect(screen.getByTestId('subscription-name-desc-name')).toHaveValue('Research');
+  expect(screen.getByText('Unable to create subscription')).toBeVisible();
+  expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Create'))).toHaveLength(1);
+  expect(messages.some(({ method }) => method.endsWith('.Subscriptions/Get'))).toBe(false);
 });
 
 it.each([409, 403])('does not retry a public edit refused with status %s', async (writeStatus) => {

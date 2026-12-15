@@ -32,6 +32,7 @@ const fixtureModel = {
 
 type Fixture = {
   servedName?: string;
+  placementByName?: string;
   update?: (input: object) => Response;
   remove?: (input: { id: string; resourceVersion: number }) => Response;
   subscriptions?: {
@@ -65,9 +66,18 @@ const setup = (path: string, fixture: Fixture = {}) => {
       case `${modelsRpc}/List`:
         return Response.json(deleted ? { items: [], size: 0, total: 0 } : { items: [model], size: 1, total: 1 });
       case `${prefix}/ai_grid.v1.Models/Get`:
-      case `${modelsRpc}/Get`:
+      case `${modelsRpc}/Get`: {
         expect(JSON.parse(searchParams.get('message') ?? (await new Response(init?.body).text()))).toEqual({ id });
-        return deleted ? Response.json({ code: 'not_found' }, { status: 404 }) : Response.json({ object: model });
+        if (deleted) return Response.json({ code: 'not_found' }, { status: 404 });
+        const object = fixture.placementByName
+          ? {
+              ...model,
+              spec: { ...model.spec, placement: { labelSelector: { matchLabels: { name: fixture.placementByName } } } },
+              status: { phase: 'MODEL_PHASE_PENDING' },
+            }
+          : model;
+        return Response.json({ object });
+      }
       case `${modelsRpc}/ListPlacementClusters`:
         return Response.json({ clusters: targets });
       case `${subscriptionsRpc}/List`: {
@@ -241,6 +251,24 @@ it('does not send a model update if writes pause while its submission is being p
     digest.mockRestore();
   }
   expect(requests).not.toContain(`${modelsRpc}/Update`);
+});
+
+it('shows and preserves public name-label placement before any cluster reports', async () => {
+  const user = userEvent.setup();
+  const { updates } = setup(`${base}/view/${id}`, { placementByName: 'public-target' });
+  const deployment = await screen.findByLabelText('Deployment');
+  expect(within(deployment).getByText('Serving runtime')).toBeVisible();
+  expect(within(deployment).getByText('vllm', { exact: true })).toBeVisible();
+  expect(within(deployment).getByText('Requested clusters')).toBeVisible();
+  expect(within(deployment).getByText('public-target', { exact: true })).toBeVisible();
+  expect(screen.getByText('Waiting for cluster reports')).toBeVisible();
+
+  await openAction(user, 'Edit');
+  const wizard = await screen.findByRole('navigation', { name: 'Wizard steps' });
+  await user.click(within(wizard).getByRole('button', { name: 'Clusters' }));
+  expect(await screen.findByRole('combobox', { name: 'Clusters' })).toBeEnabled();
+  expect(screen.getByText('public-target', { exact: true })).toBeVisible();
+  expect(updates).toEqual([]);
 });
 
 it('holds a placement change when the selected cluster name becomes ambiguous', async () => {

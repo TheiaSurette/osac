@@ -146,6 +146,7 @@ export type ModelView = {
   /** The name clients send in the request's model field (spec.model.name). */
   modelName?: string;
   modelUri?: string;
+  servingRuntime?: string;
   runtimeImage?: string;
   /**
    * The LLMInferenceServiceConfig presets (spec.base_refs) the model is built on; empty for KServe's
@@ -263,27 +264,27 @@ export const phaseWordOf = (phase: ModelPhase | undefined, reason?: string): Mod
     ? 'Saved to Git'
     : (phaseWords[phase ?? ModelPhase.UNSPECIFIED] ?? 'Unknown');
 
-/**
- * The clusters of a placement that names clusters by `name In [...]` and nothing else, the shape
- * the backend's git mode takes (ModelSpec.placement); undefined for any other shape.
- */
+/** The clusters in an explicit name-only placement. Fulfillment also accepts one name label. */
 export const placementClustersOf = (spec: ModelSpec | FulfillmentModelSpec | undefined): string[] | undefined => {
   const placement = spec?.placement;
-  if (!placement) return undefined;
+  if (!placement || placement.clusterSets.length > 0 || placement.numberOfClusters !== undefined) return undefined;
+
   const selector = placement.labelSelector;
-  const expressions = selector?.matchExpressions ?? [];
-  const [expression, ...others] = expressions;
-  if (
-    placement.clusterSets.length > 0 ||
-    placement.numberOfClusters !== undefined ||
-    Object.keys(selector?.matchLabels ?? {}).length > 0 ||
-    others.length > 0 ||
-    expression?.key !== 'name' ||
-    expression.operator !== 'In'
-  ) {
-    return undefined;
+  const labels = Object.entries(selector?.matchLabels ?? {});
+  const [expression, ...others] = selector?.matchExpressions ?? [];
+  if (labels.length) {
+    const [[key, name]] = labels;
+    return spec?.$typeName === 'osac.public.v1.ModelSpec' &&
+      labels.length === 1 &&
+      !expression &&
+      key === 'name' &&
+      name
+      ? [name]
+      : undefined;
   }
-  return [...expression.values];
+  return others.length === 0 && expression?.key === 'name' && expression.operator === 'In'
+    ? [...expression.values]
+    : undefined;
 };
 
 const nonEmpty = (value: string | undefined) => (value ? value : undefined);
@@ -303,6 +304,7 @@ export const toModelView = (model: Model | FulfillmentModel): ModelView => {
     description: nonEmpty(annotations[DESCRIPTION]),
     modelName: nonEmpty(spec?.model?.name),
     modelUri: nonEmpty(spec?.model?.uri),
+    ...(publicModel && { servingRuntime: nonEmpty(model.spec?.runtime) }),
     runtimeImage: nonEmpty(spec?.main?.image),
     baseRefs: [...(spec?.baseRefs ?? [])],
     replicas: spec?.replicas,
