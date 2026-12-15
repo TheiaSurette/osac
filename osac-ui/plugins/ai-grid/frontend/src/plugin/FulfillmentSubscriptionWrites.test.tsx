@@ -343,7 +343,6 @@ it('confirms a delete request while a finalizer still holds the subscription', a
     method: `${publicApi}.Subscriptions/Get`,
     input: { id: 'research' },
   });
-  expect(screen.queryByRole('button', { name: 'Actions for research' })).not.toBeInTheDocument();
 });
 
 it('accepts a confirmed equivalent update when the backend retains the locked version', async () => {

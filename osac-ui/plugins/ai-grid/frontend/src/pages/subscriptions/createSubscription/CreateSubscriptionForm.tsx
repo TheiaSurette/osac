@@ -705,7 +705,7 @@ export const CreateSubscriptionForm: React.FC<Props> = ({
             }
             onAdd={(added) => {
               setModelsTouched(true);
-              handleAddModels(added);
+              handleAddModels(added, publicWrites ? initialModels : undefined);
             }}
             onRemove={(removed) => {
               setModelsTouched(true);
