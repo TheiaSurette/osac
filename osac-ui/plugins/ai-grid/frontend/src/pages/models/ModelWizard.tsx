@@ -393,6 +393,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
       (hardwareId !== undefined && hardwareId !== defaultHw?.id) ||
       replicas !== defaults.replicas ||
       runtimeArgs.enabled ||
+      (fulfillmentCreate && (!!runtime || autoscale)) ||
       clusterNames.length > 0;
   const detailsPath = model ? modelViewPath(model.id) : '';
   const leave = () => navigate(model ? detailsPath : modelsPath);

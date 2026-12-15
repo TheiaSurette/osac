@@ -58,8 +58,8 @@ returning to the tab.
 Tenants, Models, Subscriptions and Clusters default to `provider`. In a Vite
 development build, set `models: fulfillment` to browse Models in the list,
 details, Overview and subscription selectors through the OSAC
-`/api/fulfillment` proxy. Model writes are unavailable in that mode. The plugin
-pauses subscription writes while those workflows use different API sources.
+`/api/fulfillment` proxy. Update and delete remain unavailable in that mode.
+The plugin pauses subscription writes while those workflows use different API sources.
 The plugin reports
 invalid or unavailable sources and prevents affected API requests. Perses uses
 its own configuration and relay.

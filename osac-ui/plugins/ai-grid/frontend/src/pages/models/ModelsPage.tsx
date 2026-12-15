@@ -122,7 +122,7 @@ export const ModelsPage: React.FC = () => {
     if (loaded && models.length === 0) {
       return (
         <EmptyListState title="No models" action={deployButton}>
-          {!canDeploy
+          {readOnly && !canDeploy
             ? 'No models are available through Fulfillment.'
             : 'To serve models on clusters in the AI grid, deploy one.'}
         </EmptyListState>
