@@ -1,3 +1,6 @@
+import { Code, createClient, createRouterTransport } from '@connectrpc/connect';
+import { Models } from '../gen-fulfillment/osac/public/v1/models_service_pb';
+import { guardApiRouting, parseApiRouting } from './apiRouting';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -10,12 +13,11 @@ const id = 'fixture-model';
 const name = 'Fixture model';
 const prefix = '/api/plugin/ai-grid-provider-console';
 const modelsRpc = '/api/fulfillment/osac.public.v1.Models';
-const subscriptionsRpc = '/api/fulfillment/osac.public.v1.Subscriptions';
 const fixtureModel = {
   id,
   metadata: { name: id, version: 7, annotations: { 'openshift.io/display-name': name, 'fixture/keep': 'retained' } },
   spec: {
-    model: { uri: 'hf://fixture/original', name: 'legacy-name' },
+    model: { uri: 'hf://fixture/original', name: id },
     runtime: 'vllm',
     main: { image: 'registry.example/runtime:v1', requests: { cpu: '2', memory: '4Gi' } },
     scaling: { keda: true, minReplicas: 2, maxReplicas: 5, triggers: [{ type: 'prometheus' }] },
@@ -27,13 +29,8 @@ const fixtureModel = {
 };
 
 type Fixture = {
+  servedName?: string;
   update?: (input: object) => Response;
-  remove?: (input: { id: string; resourceVersion: number }) => Response;
-  subscriptions?: {
-    id: string;
-    metadata: { annotations: Record<string, string> };
-    spec: { modelRefs: { modelId: string }[] };
-  }[];
   routing?: string;
 };
 
@@ -41,9 +38,8 @@ const setup = (path: string, fixture: Fixture = {}) => {
   const requests: string[] = [];
   const updates: object[] = [];
   const deletions: { id: string; resourceVersion: number }[] = [];
-  const referenceFilters: string[] = [];
   let model = structuredClone(fixtureModel);
-  let deleted = false;
+  model.spec.model.name = fixture.servedName ?? id;
   let targets = ['public-target', 'other-target'];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(url, window.location.origin);
@@ -53,25 +49,17 @@ const setup = (path: string, fixture: Fixture = {}) => {
         return Response.json({ data: { username: 'admin-fixture', groups: [], isProviderAdmin: true } });
       case `${prefix}/api/v1/provider-config`:
         return Response.json({
-          data: { apiRouting: fixture.routing ?? '{"models":"fulfillment","subscriptions":"fulfillment"}' },
+          data: { apiRouting: fixture.routing ?? '{"models":"fulfillment"}' },
         });
       case `${prefix}/ai_grid.v1.Clusters/List`:
         return Response.json({ items: [{ id: 'public-target', status: { aiGridMember: true } }] });
       case `${modelsRpc}/List`:
-        return Response.json(deleted ? { items: [], size: 0, total: 0 } : { items: [model], size: 1, total: 1 });
+        return Response.json({ items: [model], size: 1, total: 1 });
       case `${modelsRpc}/Get`:
         expect(JSON.parse(searchParams.get('message') ?? (await new Response(init?.body).text()))).toEqual({ id });
-        return deleted ? Response.json({ code: 'not_found' }, { status: 404 }) : Response.json({ object: model });
+        return Response.json({ object: model });
       case `${modelsRpc}/ListPlacementClusters`:
         return Response.json({ clusters: targets });
-      case `${subscriptionsRpc}/List`: {
-        const { filter } = JSON.parse(searchParams.get('message') ?? (await new Response(init?.body).text())) as {
-          filter: string;
-        };
-        referenceFilters.push(filter);
-        const items = fixture.subscriptions ?? [];
-        return Response.json({ items, size: items.length, total: items.length });
-      }
       case `${modelsRpc}/Update`: {
         const input: { object: { spec: { model: typeof fixtureModel.spec.model } } } = JSON.parse(
           await new Response(init?.body).text(),
@@ -88,11 +76,6 @@ const setup = (path: string, fixture: Fixture = {}) => {
       case `${modelsRpc}/Delete`: {
         const input: { id: string; resourceVersion: number } = JSON.parse(await new Response(init?.body).text());
         deletions.push(input);
-        if (fixture.remove) return fixture.remove(input);
-        if (input.resourceVersion !== model.metadata.version) {
-          return Response.json({ code: 'aborted', message: 'The version changed' }, { status: 409 });
-        }
-        deleted = true;
         return Response.json({});
       }
       default:
@@ -112,7 +95,6 @@ const setup = (path: string, fixture: Fixture = {}) => {
     requests,
     updates,
     deletions,
-    referenceFilters,
     setTargets: (next: string[]) => {
       targets = next;
     },
@@ -147,7 +129,7 @@ const changeUri = async (user: ReturnType<typeof userEvent.setup>) => {
 
 it('updates the public model with the locked version and preserves fields outside the mask', async () => {
   const user = userEvent.setup();
-  const { requests, updates, setVersion } = setup(`${base}/view/${id}`);
+  const { requests, updates, setVersion } = setup(`${base}/${id}`);
   expect(await screen.findByRole('heading', { level: 1, name })).toBeVisible();
   setVersion(9);
   await changeUri(user);
@@ -160,7 +142,7 @@ it('updates the public model with the locked version and preserves fields outsid
       object: {
         id,
         metadata: { name: id, version: 9 },
-        spec: { model: { uri: 'hf://fixture/revised', name: 'legacy-name' } },
+        spec: { model: { uri: 'hf://fixture/revised', name: id } },
       },
       updateMask: 'spec.model',
       lock: true,
@@ -181,7 +163,7 @@ it.each([
   ['permission_denied', 403, 'Updating this model is denied', 'Updating this model is denied'],
 ])('keeps the edited draft after a public update replies %s', async (code, status, message, expected) => {
   const user = userEvent.setup();
-  const { requests, updates } = setup(`${base}/view/${id}`, {
+  const { requests, updates } = setup(`${base}/${id}`, {
     update: () => Response.json({ code, message }, { status }),
   });
   await changeUri(user);
@@ -195,8 +177,8 @@ it.each([
 
 it('blocks an edit request while Models writes are paused', async () => {
   const user = userEvent.setup();
-  const { requests, updates } = setup(`${base}/view/${id}`, {
-    routing: '{"models":"fulfillment","subscriptions":"fulfillment","writesPaused":["models"]}',
+  const { requests, updates } = setup(`${base}/${id}`, {
+    routing: '{"models":"fulfillment","writesPaused":["models"]}',
   });
   await changeUri(user);
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -207,7 +189,7 @@ it('blocks an edit request while Models writes are paused', async () => {
 
 it('holds a placement change when the selected cluster name becomes ambiguous', async () => {
   const user = userEvent.setup();
-  const { updates, setTargets } = setup(`${base}/view/${id}`);
+  const { updates, setTargets } = setup(`${base}/${id}`);
   await openAction(user, 'Edit');
   const wizard = within(await screen.findByRole('navigation', { name: 'Wizard steps' }));
   await user.click(wizard.getByRole('button', { name: 'Clusters' }));
@@ -226,66 +208,43 @@ it('holds a placement change when the selected cluster name becomes ambiguous', 
   expect(updates).toEqual([]);
 });
 
-it('names protected subscriptions and leaves a model intact on cancel', async () => {
+it('blocks deletion across mixed catalogs without reading unrelated subscription IDs', async () => {
   const user = userEvent.setup();
-  const { deletions, referenceFilters, requests } = setup(`${base}/view/${id}`, {
-    subscriptions: [
-      {
-        id: 'research',
-        metadata: { annotations: { 'openshift.io/display-name': 'Research access' } },
-        spec: { modelRefs: [{ modelId: id }] },
-      },
-    ],
-  });
+  const { deletions, requests } = setup(`${base}/${id}`);
   await openAction(user, 'Delete');
   const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
-  expect(await within(dialog).findByRole('link', { name: 'Research access' })).toHaveAttribute(
-    'href',
-    '/extensions/ai-grid/subscriptions/view/research',
-  );
-  expect(referenceFilters).toContain(`this.spec.model_refs.exists(r, r.model_id == "${id}")`);
+  expect(
+    within(dialog).getByText('Model and subscription APIs must use the same service to delete models.'),
+  ).toBeVisible();
   expect(within(dialog).getByRole('button', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true');
+  expect(within(dialog).queryByLabelText(`Type ${name} to confirm deletion:`)).toBeNull();
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
-  expect(screen.getByRole('heading', { level: 1, name })).toBeVisible();
   expect(deletions).toEqual([]);
-  expect(requests.some((path) => path.includes('/ai_grid.v1.Subscriptions/'))).toBe(false);
+  expect(requests.some((path) => path.includes('.Subscriptions/'))).toBe(false);
 });
 
-it('reloads the public version after a stale delete and returns to the refreshed Models list', async () => {
-  const user = userEvent.setup();
-  const { deletions, requests, setVersion } = setup(`${base}/view/${id}`);
-  await openAction(user, 'Delete');
-  const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
-  await user.type(within(dialog).getByLabelText(`Type ${name} to confirm deletion:`), name);
-  setVersion(9);
-  const remove = within(dialog).getByRole('button', { name: 'Delete' });
-  await user.click(remove);
-  expect(await within(dialog).findByText('The version changed')).toBeVisible();
-  expect(deletions).toEqual([{ id, resourceVersion: 7 }]);
-  await waitFor(() => expect(remove).toBeEnabled());
-  await user.click(remove);
-
-  expect(await screen.findByRole('heading', { level: 1, name: 'Models' })).toBeVisible();
-  expect(await screen.findByRole('heading', { name: 'No models' })).toBeVisible();
-  expect(deletions).toEqual([
-    { id, resourceVersion: 7 },
-    { id, resourceVersion: 9 },
-  ]);
-  expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
-});
-
-it('reports a public deletion refusal without sending the mutation to provider', async () => {
-  const user = userEvent.setup();
-  const { deletions, requests } = setup(`${base}/view/${id}`, {
-    remove: () =>
-      Response.json({ code: 'permission_denied', message: 'Deleting this model is denied' }, { status: 403 }),
+it('rejects a direct public Delete before the RPC when Subscriptions still use the provider', async () => {
+  const remove = vi.fn(() => ({}));
+  const routing = parseApiRouting('{"models":"fulfillment"}');
+  const transport = createRouterTransport((router) => router.service(Models, { delete: remove }), {
+    transport: { interceptors: [guardApiRouting(routing, 'fulfillment')] },
   });
-  await openAction(user, 'Delete');
-  const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
-  await user.type(within(dialog).getByLabelText(`Type ${name} to confirm deletion:`), name);
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  expect(await within(dialog).findByText('Deleting this model is denied')).toBeVisible();
-  expect(deletions).toEqual([{ id, resourceVersion: 7 }]);
-  expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
+
+  await expect(createClient(Models, transport).delete({ id, resourceVersion: 7 })).rejects.toMatchObject({
+    code: Code.FailedPrecondition,
+    rawMessage: 'Model and subscription APIs must use the same service to delete models.',
+  });
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it('keeps a conflicting legacy served name and blocks a public update', async () => {
+  const user = userEvent.setup();
+  const { updates } = setup(`${base}/${id}`, { servedName: 'legacy-name' });
+  await changeUri(user);
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+  expect(await screen.findByText(/Fulfillment requires the serving name to match the resource name/)).toBeVisible();
+  expect(updates).toEqual([]);
 });
