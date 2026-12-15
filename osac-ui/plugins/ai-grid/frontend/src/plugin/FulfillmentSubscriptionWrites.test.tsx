@@ -155,6 +155,7 @@ it('updates only priority with a lock, verifies the current tenant, and reads th
   await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
+  await screen.findByRole('heading', { name: 'Subscriptions', level: 1 });
   const savedLink = await screen.findByRole('link', { name: 'research' });
   expect(messages.filter(({ method }) => method === `${publicApi}.Subscriptions/Update`)).toEqual([
     {
@@ -289,7 +290,7 @@ it('keeps an Internal after a public edit pending without sending a second mutat
   await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
   await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
-  expect(await screen.findByRole('link', { name: 'research' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'Subscriptions', level: 1 })).toBeVisible();
 
   await openAction(user, 'Edit');
   await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
@@ -308,7 +309,7 @@ it('preserves the billing rate and guardrails on a model when replacing its toke
   await user.click(screen.getByTestId('save-rate-limits'));
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
-  expect(await screen.findByRole('link', { name: 'research' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'Subscriptions', level: 1 })).toBeVisible();
   expect(messages.find(({ method }) => method.endsWith('.Subscriptions/Update'))?.input).toEqual({
     object: {
       id: 'research',
