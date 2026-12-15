@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -68,6 +69,8 @@ func TestIdentitiesMatch(t *testing.T) {
 }
 
 func TestHandleStatusAndCallback(t *testing.T) {
+	var tokenValid atomic.Bool
+	tokenValid.Store(true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -79,7 +82,7 @@ func TestHandleStatusAndCallback(t *testing.T) {
 		_, _ = w.Write([]byte(`{"access_token":"sha256~hubtoken","expires_in":3600}`))
 	})
 	mux.HandleFunc("/apis/user.openshift.io/v1/users/~", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sha256~hubtoken" {
+		if !tokenValid.Load() || r.Header.Get("Authorization") != "Bearer sha256~hubtoken" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -142,6 +145,15 @@ func TestHandleStatusAndCallback(t *testing.T) {
 	svc.HandleCallback(replay, cb)
 	if replay.Code != http.StatusBadRequest {
 		t.Fatalf("callback state was reusable: %d", replay.Code)
+	}
+	tokenValid.Store(false)
+	expired := httptest.NewRecorder()
+	svc.HandleStatus(expired, httptest.NewRequest(http.MethodGet, "/api/v1/hub-auth", nil), caller)
+	if expired.Code != http.StatusUnauthorized || expired.Header().Get(ChallengeHeader) != "required" {
+		t.Fatalf("expected a fresh challenge for the rejected token, got %d", expired.Code)
+	}
+	if _, ok := svc.HubToken(caller); ok {
+		t.Fatal("rejected hub token stayed cached")
 	}
 }
 

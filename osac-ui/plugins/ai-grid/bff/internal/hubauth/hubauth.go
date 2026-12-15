@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,8 @@ import (
 	"time"
 	"unicode"
 )
+
+var errHubTokenRejected = errors.New("the hub rejected the OAuth access token")
 
 const (
 	flowTTL             = 10 * time.Minute
@@ -197,12 +200,6 @@ func (s *Service) HubToken(caller Caller) (string, bool) {
 	return s.cache.Get(caller)
 }
 
-func (s *Service) Invalidate(caller Caller, token string) {
-	if s != nil {
-		s.cache.Invalidate(caller, token)
-	}
-}
-
 // AuthRequired is the JSON body when a hub token is missing.
 type AuthRequired struct {
 	Code             string `json:"code"`
@@ -237,9 +234,24 @@ func (s *Service) HandleStatus(w http.ResponseWriter, r *http.Request, caller Ca
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
-	if _, ok := s.cache.Get(caller); ok {
-		writeJSON(w, http.StatusOK, StatusOK{OK: true})
-		return
+	if token, ok := s.cache.Get(caller); ok {
+		// Perses can relay 401 from a datasource while the hub token remains valid.
+		hubUser, err := s.hubUsername(r.Context(), token)
+		switch {
+		case errors.Is(err, errHubTokenRejected):
+			s.cache.Invalidate(caller, token)
+		case err != nil:
+			s.log.Warn("hub oauth verification failed", "error", err)
+			http.Error(w, "hub identity lookup failed", http.StatusBadGateway)
+			return
+		case !identitiesMatch(caller.Username, hubUser, s.cfg.IdP):
+			s.cache.Invalidate(caller, token)
+			http.Error(w, "hub identity does not match OSAC user", http.StatusForbidden)
+			return
+		default:
+			writeJSON(w, http.StatusOK, StatusOK{OK: true})
+			return
+		}
 	}
 	returnTo := s.resolveReturnTo(r)
 	authURL, err := s.beginFlow(caller, returnTo)
@@ -428,6 +440,9 @@ func (s *Service) hubUsername(ctx context.Context, accessToken string) (string, 
 		return "", fmt.Errorf("hub users/~ request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", errHubTokenRejected
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", fmt.Errorf("read hub users/~ response: %w", err)
