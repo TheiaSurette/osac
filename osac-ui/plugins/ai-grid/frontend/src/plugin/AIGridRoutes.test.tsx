@@ -57,18 +57,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('uses the OSAC proxy to list and get models for a provider admin', async () => {
-  const model = { id: 'draft-model', spec: { sourceUri: 'hf://example/model', servingProfile: 'default' } };
+it.each([
+  ['MODEL_PHASE_FAILED', 3, 'Failed'],
+  ['MODEL_PHASE_PARTIALLY_AVAILABLE', 4, 'Partially ready'],
+])('renders %s on the Fulfillment list and detail pages', async (jsonPhase, wireNumber, label) => {
+  const model = {
+    id: 'draft-model',
+    spec: { model: { uri: 'hf://example/model' }, baseRefs: ['default'] },
+    status: { placement: { selectedClusters: ['site-a'] } },
+  };
   const requests = setup(modelsUrl, true, (path) => {
-    if (path === `${modelsRpc}/List`) return Response.json({ items: [model] });
-    if (path === `${modelsRpc}/Get`) return Response.json({ object: model });
+    if (path === `${modelsRpc}/List`) {
+      return Response.json({ items: [{ ...model, status: { ...model.status, phase: jsonPhase } }] });
+    }
+    if (path === `${modelsRpc}/Get`) {
+      return Response.json({ object: { ...model, status: { ...model.status, phase: wireNumber } } });
+    }
     return unexpectedRequest(path);
   });
 
   const modelLink = await screen.findByRole('link', { name: 'draft-model' });
+  expect(screen.getByRole('cell', { name: label })).toBeVisible();
+  expect(screen.getByRole('cell', { name: 'site-a' })).toBeVisible();
   expect(screen.queryByRole('link', { name: 'Deploy model' })).toBeNull();
   await userEvent.click(modelLink);
   expect(await screen.findByText('hf://example/model')).toBeVisible();
+  expect(screen.getByText(label)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Actions' })).toBeNull();
   expect(requests).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
 });
@@ -98,6 +112,20 @@ it('shows Fulfillment permission denial without falling back to AI Grid Models',
 
   expect(await screen.findByRole('heading', { name: 'No access' })).toBeVisible();
   expect(requests).toEqual([`${modelsRpc}/List`]);
+});
+
+it('shows Fulfillment detail denial without falling back to AI Grid Models', async () => {
+  const requests = setup(modelsUrl, true, (path) => {
+    if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'draft-model' }] });
+    if (path === `${modelsRpc}/Get`) {
+      return Response.json({ code: 'permission_denied', message: 'Cloud Provider Admin required' }, { status: 403 });
+    }
+    return unexpectedRequest(path);
+  });
+
+  await userEvent.click(await screen.findByRole('link', { name: 'draft-model' }));
+  expect(await screen.findByRole('heading', { name: 'No access' })).toBeVisible();
+  expect(requests).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
 });
 
 it('denies a tenant user before any Models request', async () => {

@@ -8,6 +8,7 @@ import { BackgroundWritesProvider } from '../notifications/BackgroundWritesProvi
 import { NotificationsProvider } from '../notifications/NotificationsProvider';
 import { NotificationWatcherProvider } from '../notifications/NotificationWatcherProvider';
 import { browserStorage } from '../utilities/signInAgain';
+import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { PluginNotifications } from './PluginNotifications';
 import { PLUGIN_API_PREFIX, pluginConsoleService } from './pluginConsoleService';
 import { AI_GRID_PATH } from './pluginPaths';
@@ -70,7 +71,7 @@ const AIGridContextProvider: React.FC<React.PropsWithChildren> = ({ children }) 
           <NotificationWatcherProvider>
             <BackgroundWritesProvider storage={browserStorage} owner={owner} routePrefix={AI_GRID_PATH}>
               {owner && <PluginNotifications showTrigger={inAIGrid} />}
-              {children}
+              <FulfillmentTransportProvider checkSession={loadUser}>{children}</FulfillmentTransportProvider>
             </BackgroundWritesProvider>
           </NotificationWatcherProvider>
         </NotificationsProvider>
