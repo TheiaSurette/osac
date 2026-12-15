@@ -20,6 +20,13 @@ export const groupForWrite = { model: 'models', subscription: 'subscriptions', c
 export const writesArePaused = (routing: ApiRouting, group: Group) =>
   routing.writesPaused.includes(group) || (group === 'subscriptions' && routing.models !== routing.subscriptions);
 
+export const publicSubscriptionsWritable = (routing: ApiRouting) =>
+  import.meta.env.DEV &&
+  routing.subscriptions === 'fulfillment' &&
+  routing.models === 'fulfillment' &&
+  routing.tenants === 'fulfillment' &&
+  !writesArePaused(routing, 'subscriptions');
+
 const rpcGroup: Readonly<Record<string, Group | undefined>> = {
   Tenants: 'tenants',
   Models: 'models',
@@ -42,9 +49,11 @@ export const guardApiRouting =
         if (group === 'clusters' && hasUnconfirmedWrite?.('cluster')) {
           throw new ConnectError(unconfirmedWriteBlock('cluster'), Code.FailedPrecondition);
         }
-        const publicModelWrite =
-          import.meta.env.DEV && group === 'models' && ['Create', 'Update', 'Delete'].includes(request.method.name);
-        if (writesArePaused(routing, group) || (service === 'fulfillment' && !publicModelWrite)) {
+        const publicWrite =
+          import.meta.env.DEV &&
+          (group === 'models' || (group === 'subscriptions' && publicSubscriptionsWritable(routing))) &&
+          ['Create', 'Update', 'Delete'].includes(request.method.name);
+        if (writesArePaused(routing, group) || (service === 'fulfillment' && !publicWrite)) {
           throw new ConnectError(`Writes to ${group} are paused.`, Code.FailedPrecondition);
         }
       }

@@ -16,7 +16,7 @@ import { MODEL_NOTIFICATION_SOURCE } from '../notifications/fulfillmentModelWatc
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
-import { type ApiRouting, guardApiRouting } from './apiRouting';
+import { type ApiRouting, guardApiRouting, publicSubscriptionsWritable } from './apiRouting';
 import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { pluginModelPaths, pluginModelRoutes, pluginSectionPath, pluginSections } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
@@ -220,12 +220,20 @@ const ConfiguredRoutes = () => {
                 <Route path={pluginSections.subscriptions} element={<SubscriptionsPage />} />
                 <Route
                   path={`${pluginSections.subscriptions}/create`}
-                  element={routing.subscriptions === 'fulfillment' ? <PluginNotFound /> : <CreateSubscriptionPage />}
+                  element={
+                    routing.models !== routing.subscriptions ||
+                    (routing.subscriptions === 'fulfillment' && !publicSubscriptionsWritable(routing)) ? (
+                      <PluginNotFound />
+                    ) : (
+                      <CreateSubscriptionPage />
+                    )
+                  }
                 />
                 <Route
                   path={`${pluginSections.subscriptions}/edit/:id`}
                   element={
-                    routing.subscriptions === 'fulfillment' ? (
+                    routing.models !== routing.subscriptions ||
+                    (routing.subscriptions === 'fulfillment' && !publicSubscriptionsWritable(routing)) ? (
                       <PluginNotFound />
                     ) : (
                       <ByParams>

@@ -80,19 +80,23 @@ source for reconciliation. The console never replays them against the provider.
 To test public Tenant lookups in a development plugin, set `tenants: fulfillment`
 and provide `tenantOrganizationIds` as a one-to-one map from public OSAC tenant
 IDs to provider organization IDs. Use fixture records with independently verified
-IDs. The selector and Monitoring keep provider organization IDs for subscription
-writes and dashboard filters. The console never matches names or domains to infer
+IDs. Monitoring and provider subscription writes keep provider organization IDs. The console never matches names or domains to infer
 a mapping. Subscription customer links require an authorized public Get for the
 mapped tenant. Production remains on provider Tenants until deployment checks
 verify access, identity mapping, and subscriber inference. See the
 [tenant migration verification runbook](tools/tenant-migration/README.md).
 
 In a development plugin, set `subscriptions: fulfillment` to read subscription
-lists, details, and model references from public Fulfillment. Create, edit, and
-delete stay unavailable in this mode. Public subscription details resolve
-customers by OSAC Tenant ID when the public Tenant directory is configured.
-Otherwise the page shows the ID. Production subscription traffic stays on the
-provider pending authorization, policy and workflow verification.
+lists, details, and model references from public Fulfillment. Public subscriptions
+identify their customer by OSAC Tenant ID. The page shows the ID when no public
+tenant directory entry is mapped. Model links and subscription references are
+available when Models and Subscriptions use the same API source.
+
+Create, edit, and delete are available in development when Tenants, Models,
+and Subscriptions all use Fulfillment, subscription writes are unpaused, and
+the subscription's customer has a verified tenant mapping. Writes are checked
+against the public API after saving. Production subscription traffic stays on
+the provider pending authorization, policy and workflow verification.
 
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator

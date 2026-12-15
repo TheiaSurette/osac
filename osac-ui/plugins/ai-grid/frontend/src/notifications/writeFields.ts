@@ -147,6 +147,8 @@ export const subscriptionFields = (subscription: Subscription): WriteFields => {
     displayName: annotations[DISPLAY_NAME] ?? '',
     description: annotations[DESCRIPTION] ?? '',
     groups: asSet(bareGroups(spec?.owner?.groups ?? [], spec?.organization?.id ?? '')),
+    users: asSet(spec?.owner?.users ?? []),
+    inferencePriority: spec?.inferencePriority === undefined ? '' : String(spec.inferencePriority),
     organization: spec?.organization?.id ?? '',
     priority: String(spec?.priority ?? 0),
     models: JSON.stringify(models),
@@ -156,7 +158,11 @@ export const subscriptionFields = (subscription: Subscription): WriteFields => {
 /** The fields each path of Subscriptions/Update's mask writes (CreateSubscriptionForm). */
 const subscriptionPathFields: Record<string, string[]> = {
   'metadata.annotations': ['displayName', 'description'],
-  spec: ['groups', 'organization', 'priority', 'models'],
+  spec: ['groups', 'users', 'organization', 'priority', 'models', 'inferencePriority'],
+  'spec.owner': ['groups', 'users'],
+  'spec.priority': ['priority'],
+  'spec.inference_priority': ['inferencePriority'],
+  'spec.model_refs': ['models'],
 };
 
 /** What a Subscriptions/Create (no paths) or Subscriptions/Update (its mask's paths) sent. */

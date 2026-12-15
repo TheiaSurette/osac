@@ -82,4 +82,4 @@ jobs:
       - name: Check AI grid routes
         run: >-
           pnpm test src/plugin/AIGridRoutes.test.tsx src/plugin/Overview.test.tsx
-          src/plugin/FulfillmentSubscriptions.test.tsx
+          src/plugin/FulfillmentSubscriptions.test.tsx src/plugin/FulfillmentSubscriptionWrites.test.tsx

@@ -11,6 +11,7 @@ import {
   type SubscriptionsGetResponse,
 } from '../../gen/ai_grid/v1/subscriptions_service_pb';
 import { useLoaded, useLoadOptions } from '../clusters/useClusters';
+import { FULFILLMENT_SUBSCRIPTION_CATALOG_KEY } from './subscriptionReadTransport';
 import { changingSubscriptionOf } from './subscriptionText';
 
 const pageSize = 100;
@@ -48,8 +49,7 @@ export const useFulfillmentSubscriptionList = (transport: Transport | undefined,
   useLoaded(
     useQuery({
       queryKey: [
-        'ai-grid',
-        'all-subscription-pages',
+        ...FULFILLMENT_SUBSCRIPTION_CATALOG_KEY,
         createConnectQueryKey({ schema: list, input: { filter }, transport, cardinality: 'finite' }),
       ],
       queryFn: transport ? ({ signal }) => loadCatalog(transport, filter, signal) : skipToken,

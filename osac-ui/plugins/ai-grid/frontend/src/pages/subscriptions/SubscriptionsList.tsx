@@ -31,20 +31,26 @@ import {
   organizationRefOf,
 } from './subscriptionText';
 import { displayNameOf } from '../models/modelView';
-import { useSubscriptionReadTransport } from './subscriptionReadTransport';
+import {
+  useSharedCatalogSource,
+  useSubscriptionReadTransport,
+  useSubscriptionWriteTransport,
+} from './subscriptionReadTransport';
 import { useModelsByIds, useSubscriptionList } from './useSubscriptions';
 
 export const SubscriptionsList: React.FC = () => {
   const { data: subscriptions, loaded, error, isFetching, refresh: refreshSubscriptions } = useSubscriptionList();
   // Only the models the listed subscriptions name (Models/List filtered by their ids), not the fleet.
-  const modelIds = useMemo(() => modelIdsOf(subscriptions), [subscriptions]);
+  const sharedCatalog = useSharedCatalogSource();
+  const modelIds = useMemo(() => (sharedCatalog ? modelIdsOf(subscriptions) : []), [sharedCatalog, subscriptions]);
   const { data: models, loaded: modelsLoaded, error: modelsError, refresh: refreshModels } = useModelsByIds(modelIds);
   const { data: organizations, known: organizationsKnown } = useOrganizationDirectory();
   const { user } = useConsoleSession();
   const state = { returnTo: createPath(useLocation()) };
   const { subscriptionsPath, showSkeleton = false } = useCatalogPages();
   const fulfillment = !!useSubscriptionReadTransport();
-  const canWrite = !!user?.isProviderAdmin && !fulfillment;
+  const writeTransport = useSubscriptionWriteTransport();
+  const canWrite = !!user?.isProviderAdmin && sharedCatalog && (!fulfillment || !!writeTransport);
   const refresh = useCallback(() => {
     void refreshSubscriptions();
     void refreshModels();

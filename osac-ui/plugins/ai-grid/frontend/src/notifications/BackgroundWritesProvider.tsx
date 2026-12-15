@@ -35,6 +35,8 @@ import { isUnknownFulfillmentOutcome, isUnknownOutcome } from './unknownOutcome'
 import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } from './useBackgroundWrites';
 import { useNotifications } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
+import { Subscriptions as FulfillmentSubscriptions } from '../gen-fulfillment/osac/public/v1/subscriptions_service_pb';
+import { FULFILLMENT_SUBSCRIPTION_CATALOG_KEY } from '../pages/subscriptions/subscriptionReadTransport';
 import {
   acceptedModelNotice,
   acceptedModelStage,
@@ -726,6 +728,11 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           const id = notificationId ?? previousNotificationId ?? outcomeId(record);
           notify({ id, read: true, ...modelNoticeAtOrigin(progress, 'fulfillment') });
           startWatchFn({ ...record, notificationId: id });
+        } else if (target.subject === 'subscription') {
+          void queryClient.invalidateQueries({ queryKey: FULFILLMENT_SUBSCRIPTION_CATALOG_KEY });
+          void queryClient.invalidateQueries({
+            queryKey: createConnectQueryKey({ schema: FulfillmentSubscriptions, cardinality: undefined }),
+          });
         }
         return;
       }

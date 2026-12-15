@@ -11,6 +11,7 @@ import '../pages/models/ModelDetailsPage';
 const mount = '/extensions/ai-grid';
 const prefix = '/api/plugin/ai-grid-provider-console';
 const subscriptionsRpc = '/api/fulfillment/osac.public.v1.Subscriptions';
+const modelsRpc = '/api/fulfillment/osac.public.v1.Models';
 const tenantRpc = '/api/fulfillment/osac.public.v1.Tenants';
 const listPath = `${mount}/subscriptions`;
 
@@ -22,7 +23,13 @@ interface ReadRequest {
   filter?: string;
 }
 
-const setup = (path: string, reply: (path: string, input: ReadRequest) => Response) => {
+type Source = 'provider' | 'fulfillment';
+const setup = (
+  path: string,
+  reply: (path: string, input: ReadRequest) => Response,
+  models: Source = 'provider',
+  subscriptions: Source = 'fulfillment',
+) => {
   const requests: string[] = [];
   vi.stubGlobal('fetch', async (url: string, request?: RequestInit) => {
     const { pathname, searchParams } = new URL(url, window.location.origin);
@@ -35,7 +42,9 @@ const setup = (path: string, reply: (path: string, input: ReadRequest) => Respon
         data: {
           fakeBackend: true,
           apiRouting: JSON.stringify({
-            subscriptions: 'fulfillment',
+            models,
+            subscriptions,
+            writesPaused: ['subscriptions'],
             tenants: 'fulfillment',
             tenantOrganizationIds: { 'tenant-a': 'org-a' },
           }),
@@ -125,33 +134,37 @@ it('follows stable model and tenant IDs and displays public subscription readine
       tokenRateLimitStatuses: [{ model: 'serving-ref', ref: { name: 'research-limit', ready: true } }],
     },
   };
-  const requests = setup(`${listPath}/view/research`, (path, input) => {
-    if (path === `${tenantRpc}/List`) return tenantList();
-    if (path === `${tenantRpc}/Get`) {
-      expect(input.id).toBe('tenant-a');
-      return Response.json({ object: tenant });
-    }
-    if (path === `${subscriptionsRpc}/Get`) {
-      expect(input.id).toBe('research');
-      return Response.json({
-        object: result,
-        authPolicies: [{ id: 'research-policy', phase: 'Active' }],
-        modelRegistrations: [{ name: 'serving-ref', namespace: 'maas', phase: 'Ready' }],
-      });
-    }
-    if (path === `${subscriptionsRpc}/List`) {
-      expect(input.filter).toBe('this.spec.model_refs.exists(r, r.model_id == "granite")');
-      return Response.json({ items: [result], size: 1, total: 1 });
-    }
-    if (path === `${prefix}/ai_grid.v1.Models/Get`) {
-      expect(input.id).toBe('granite');
-      return Response.json({ object: model });
-    }
-    if (path === `${prefix}/ai_grid.v1.Clusters/List`) {
-      return Response.json({ code: 'unavailable', message: 'Cluster inventory unavailable' }, { status: 503 });
-    }
-    throw new Error(`Unexpected request to ${path}`);
-  });
+  const requests = setup(
+    `${listPath}/view/research`,
+    (path, input) => {
+      if (path === `${tenantRpc}/List`) return tenantList();
+      if (path === `${tenantRpc}/Get`) {
+        expect(input.id).toBe('tenant-a');
+        return Response.json({ object: tenant });
+      }
+      if (path === `${subscriptionsRpc}/Get`) {
+        expect(input.id).toBe('research');
+        return Response.json({
+          object: result,
+          authPolicies: [{ id: 'research-policy', phase: 'Active' }],
+          modelRegistrations: [{ name: 'serving-ref', namespace: 'maas', phase: 'Ready' }],
+        });
+      }
+      if (path === `${subscriptionsRpc}/List`) {
+        expect(input.filter).toBe('this.spec.model_refs.exists(r, r.model_id == "granite")');
+        return Response.json({ items: [result], size: 1, total: 1 });
+      }
+      if (path === `${modelsRpc}/Get`) {
+        expect(input.id).toBe('granite');
+        return Response.json({ object: model });
+      }
+      if (path === `${prefix}/ai_grid.v1.Clusters/List`) {
+        return Response.json({ code: 'unavailable', message: 'Cluster inventory unavailable' }, { status: 503 });
+      }
+      throw new Error(`Unexpected request to ${path}`);
+    },
+    'fulfillment',
+  );
 
   expect(await screen.findByRole('heading', { name: 'Research access', level: 1 })).toBeVisible();
   expect(await screen.findByRole('link', { name: 'Research organization' })).toHaveAttribute(
@@ -192,7 +205,7 @@ it.each([
   expect(requests.some((url) => url.startsWith(`${prefix}/ai_grid.v1.Subscriptions/`))).toBe(false);
 });
 
-it('keeps public subscription creation and editing unavailable during the read migration', async () => {
+it('keeps public subscription editing unavailable when the model source is the provider', async () => {
   const requests = setup(`${listPath}/edit/research`, (path) => {
     throw new Error(`Unexpected request to ${path}`);
   });
@@ -208,3 +221,62 @@ it('keeps public subscription reads disabled in a production plugin', async () =
   expect(await screen.findByRole('heading', { name: 'Unable to load AI grid API configuration' })).toBeVisible();
   expect(requests.some((path) => path.startsWith(subscriptionsRpc))).toBe(false);
 });
+
+it.each([
+  ['provider', 'fulfillment'],
+  ['fulfillment', 'provider'],
+] as const)(
+  'does not join subscriptions to Models from a different source (%s / %s)',
+  async (models, subscriptions) => {
+    const user = userEvent.setup();
+    const subRpc = subscriptions === 'fulfillment' ? subscriptionsRpc : `${prefix}/ai_grid.v1.Subscriptions`;
+    const modelRpc = models === 'fulfillment' ? modelsRpc : `${prefix}/ai_grid.v1.Models`;
+    const account = subscription('research', 'Research access');
+    const result = {
+      ...account,
+      spec: {
+        ...account.spec,
+        modelRefs: [{ name: 'serving-ref', namespace: 'maas', modelId: 'granite', displayName: 'Granite' }],
+      },
+    };
+
+    const subscriptionRequests = setup(
+      listPath,
+      (path) => {
+        if (path === `${tenantRpc}/List`) return tenantList();
+        if (path === `${tenantRpc}/Get`) return Response.json({ object: tenant });
+        if (path === `${subRpc}/List`) return Response.json({ items: [result], size: 1, total: 1 });
+        if (path === `${subRpc}/Get`) return Response.json({ object: result });
+        throw new Error(`Unexpected request to ${path}`);
+      },
+      models,
+      subscriptions,
+    );
+    const title = await screen.findByRole('link', { name: 'Research access' });
+    await user.click(within(screen.getByTestId('subscription-models')).getByRole('button'));
+    const expansion = screen.getByTestId('subscription-models-expanded-panel');
+    expect(within(expansion).getByText('Granite')).toBeVisible();
+    expect(within(expansion).queryByRole('link', { name: 'Granite' })).not.toBeInTheDocument();
+    await user.click(title);
+    const detail = await screen.findByRole('grid', { name: 'subscription models' });
+    expect(within(detail).getByText('Granite')).toBeVisible();
+    expect(within(detail).queryByRole('link', { name: 'Granite' })).not.toBeInTheDocument();
+    expect(subscriptionRequests).not.toContain(`${modelRpc}/List`);
+
+    cleanup();
+    const modelRequests = setup(
+      `${mount}/models/view/granite`,
+      (path) => {
+        if (path === `${modelRpc}/Get`)
+          return Response.json({ object: { id: 'granite', metadata: { name: 'granite' } } });
+        if (path === `${prefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
+        throw new Error(`Unexpected request to ${path}`);
+      },
+      models,
+      subscriptions,
+    );
+    expect(await screen.findByRole('heading', { level: 1, name: 'granite' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Research access' })).not.toBeInTheDocument();
+    expect(modelRequests).not.toContain(`${subRpc}/List`);
+  },
+);
