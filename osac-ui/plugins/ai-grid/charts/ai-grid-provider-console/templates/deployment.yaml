@@ -182,6 +182,33 @@ spec:
               value: /etc/ai-grid/oidc-ca/{{ .Values.console.plugin.caBundleKey }}
             {{- end }}
             {{- end }}
+            {{- with .Values.console.hubOAuth }}
+            {{- if .url }}
+            {{- if not $.Values.console.plugin.enabled }}
+            {{- fail "console.hubOAuth.url requires console.plugin.enabled" }}
+            {{- end }}
+            # Hub OpenShift OAuth for plugin-mode Perses (OSAC-8173): silent SSO via HUB_OAUTH_IDP.
+            - name: HUB_OAUTH_URL
+              value: {{ .url | quote }}
+            - name: HUB_OAUTH_CLIENT_ID
+              value: {{ required "console.hubOAuth.clientId is required with console.hubOAuth.url" .clientId | quote }}
+            - name: HUB_OAUTH_REDIRECT_URL
+              value: {{ required "console.hubOAuth.redirectUrl is required with console.hubOAuth.url" .redirectUrl | quote }}
+            {{- with .idp }}
+            - name: HUB_OAUTH_IDP
+              value: {{ . | quote }}
+            {{- end }}
+            - name: HUB_OAUTH_RETURN_DEFAULT
+              value: {{ required "console.hubOAuth.returnDefault is required with console.hubOAuth.url" .returnDefault | quote }}
+            {{- if .existingSecret }}
+            - name: HUB_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret | quote }}
+                  key: {{ .existingSecretKey | default "clientSecret" | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with $perses }}
             {{- if .url }}
             # The Monitoring page: the BFF relays /perses/api to this Perses with the caller's token.

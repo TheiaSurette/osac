@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AlertActionCloseButton, Stack, Tab, TabTitleText, Tabs } from '@patternfly/react-core';
 import { CubesIcon } from '@patternfly/react-icons';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -13,6 +13,7 @@ import { useConsoleSession } from '../../context/useConsoleSession';
 import { PageLoading } from '../../components/PageLoading';
 import { useServiceData } from '../../hooks/useServiceData';
 import { RelayDatasourceApi } from './persesDatasourceApi';
+import { useRelaySessionCheck } from './relaySession';
 import { QueryClient } from '@tanstack/react-query';
 
 const PersesDashboardView = lazy(() => {
@@ -22,7 +23,11 @@ const PersesDashboardView = lazy(() => {
   return import('./PersesDashboardView');
 });
 
-type Props = { service: ConsoleService; persesApiPrefix?: string };
+type Props = {
+  service: ConsoleService;
+  persesApiPrefix?: string;
+  checkHubAuth?: (signal: AbortSignal) => Promise<boolean>;
+};
 
 const description = 'View monitoring dashboards for the AI grid clusters.';
 
@@ -31,7 +36,12 @@ const description = 'View monitoring dashboards for the AI grid clusters.';
  * Perses relay"): one tab per `dashboard-*` PersesDashboard in the configured project, selected
  * with `?dashboard=`. The monitoring team writes the dashboards; the console only shows them.
  */
-const PersesMonitoring: React.FC<Props & { project: string }> = ({ service, project, persesApiPrefix }) => {
+const PersesMonitoring: React.FC<Props & { project: string }> = ({
+  service,
+  project,
+  persesApiPrefix,
+  checkHubAuth,
+}) => {
   const datasourceApi = useMemo(() => new RelayDatasourceApi(Date.now, persesApiPrefix), [persesApiPrefix]);
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 0 } } }),
@@ -39,11 +49,42 @@ const PersesMonitoring: React.FC<Props & { project: string }> = ({ service, proj
   const [dashboards, loaded, error, refresh] = useServiceData(() => service.listMonitoringDashboards(project), [], 0);
   // The relay's 401 may be Perses's own refusal (RelayedError), so it asks the console to check.
   const { checkSession } = useConsoleSession();
+  const pendingHubAuth = useRef<AbortController>(undefined);
+  const [hubAuthError, setHubAuthError] = useState<Error>();
+  useLayoutEffect(
+    () => () => {
+      pendingHubAuth.current?.abort();
+      pendingHubAuth.current = undefined;
+    },
+    [checkHubAuth],
+  );
+  const checkRelayedSession = useCallback(() => {
+    if (!checkHubAuth) {
+      checkSession?.();
+      return;
+    }
+    if (pendingHubAuth.current) return;
+    const controller = new AbortController();
+    pendingHubAuth.current = controller;
+    setHubAuthError(undefined);
+    void checkHubAuth(controller.signal).then(
+      (redirecting) => {
+        if (!redirecting && pendingHubAuth.current === controller) pendingHubAuth.current = undefined;
+      },
+      (cause: unknown) => {
+        if (controller.signal.aborted) return;
+        pendingHubAuth.current = undefined;
+        setHubAuthError(cause instanceof Error ? cause : new Error('Unable to reach the console server.'));
+        checkSession?.();
+      },
+    );
+  }, [checkHubAuth, checkSession]);
+  useRelaySessionCheck(queryClient, checkRelayedSession);
   useEffect(() => {
     if (error instanceof ServiceError && error.status === 401) {
-      checkSession?.();
+      checkRelayedSession();
     }
-  }, [error, checkSession]);
+  }, [error, checkRelayedSession]);
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -65,6 +106,11 @@ const PersesMonitoring: React.FC<Props & { project: string }> = ({ service, proj
     }
     return (
       <Stack hasGutter>
+        {hubAuthError && (
+          <Alert isInline variant="danger" title="Unable to check hub authentication">
+            {hubAuthError.message}
+          </Alert>
+        )}
         <Tabs
           activeKey={selected.metadata.name}
           // A new tab starts from its own time range and variables: Perses's query parameters go.
@@ -134,7 +180,7 @@ const PersesMonitoring: React.FC<Props & { project: string }> = ({ service, proj
       title="Monitoring"
       description={description}
       loaded={loaded}
-      error={error}
+      error={error && (hubAuthError ?? error)}
       onRetry={() => void refresh()}
       subject="Dashboards"
       loadingLabel="Loading dashboards"
@@ -165,7 +211,7 @@ const MonitoringNotConfigured: React.FC = () => (
 );
 
 /** /monitoring: the hub's Perses dashboards when the BFF relays to a Perses, else what turns them on. */
-export const MonitoringPage: React.FC<Props> = ({ service, persesApiPrefix }) => {
+export const MonitoringPage: React.FC<Props> = ({ service, persesApiPrefix, checkHubAuth }) => {
   const [config, loaded, error, refresh] = useServiceData<ConsoleConfig | undefined>(
     () => service.getConfig(),
     undefined,
@@ -188,7 +234,12 @@ export const MonitoringPage: React.FC<Props> = ({ service, persesApiPrefix }) =>
   }
   if (config.monitoring.enabled) {
     return (
-      <PersesMonitoring service={service} project={config.monitoring.persesProject} persesApiPrefix={persesApiPrefix} />
+      <PersesMonitoring
+        service={service}
+        project={config.monitoring.persesProject}
+        persesApiPrefix={persesApiPrefix}
+        checkHubAuth={config.monitoring.hubOAuthEnabled ? checkHubAuth : undefined}
+      />
     );
   }
   return <MonitoringNotConfigured />;

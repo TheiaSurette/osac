@@ -77,8 +77,16 @@ Set `console.plugin.enabled` to run the BFF with OSAC authentication. The BFF
 verifies the caller's Keycloak access token and allows access to OSAC admins
 with the `admins` group or the `cloud-provider-admin` realm role. The Service
 exposes the HTTPS listener to the OSAC proxy, and the Route serves the public
-plugin assets under `/plugins/ai-grid-provider-console/`. Plugin mode uses the
-OSAC login session and needs no standalone OpenShift OAuth secret.
+plugin assets under `/plugins/ai-grid-provider-console/`. When
+`console.hubOAuth.url` is also set, the chart adds a sibling Route for
+`/oauth/callback` on the configured callback host. Set the same host in
+`route.host` when using an explicit plugin assets hostname. Register the HTTPS callback URL with
+the hub OAuth client and set `console.hubOAuth.returnDefault` to an
+absolute HTTPS URL on the OSAC UI origin. Use `console.hubOAuth.existingSecret`
+for confidential client credentials. The hub sign-in is requested by
+Monitoring as needed. Provider API authorization continues to use the
+validated OSAC session. The BFF keeps pending OAuth flows and hub tokens
+in memory, so the callback must reach that deployment's single replica.
 
 Set `console.plugin.oidcIssuerUrl` and `console.plugin.oidcClientId` to the values
 used by OSAC UI. For a private issuer CA, configure
