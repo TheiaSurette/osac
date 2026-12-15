@@ -1,8 +1,9 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
+import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { useNotifications } from '../notifications/useNotifications';
 import AIGridContextProvider from './AIGridContextProvider';
 import AIGridRoutes from './AIGridRoutes';
@@ -29,12 +30,14 @@ const setup = (
     return reply(requestPath);
   });
   render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={['/clusters', path]} initialIndex={1}>
       <AIGridContextProvider>
         <CurrentLocation />
+        <BackButton />
         {children}
         <Routes>
           <Route path="/extensions/ai-grid/*" element={<AIGridRoutes />} />
+          <Route path="/clusters" element={<h1>OSAC clusters</h1>} />
         </Routes>
       </AIGridContextProvider>
     </MemoryRouter>,
@@ -42,7 +45,21 @@ const setup = (
   return requests;
 };
 
-const CurrentLocation = () => <output aria-label="Current path">{useLocation().pathname}</output>;
+const CurrentLocation = () => {
+  const { pathname, search, hash } = useLocation();
+  return (
+    <output aria-label="Current path">
+      {pathname}
+      {search}
+      {hash}
+    </output>
+  );
+};
+
+const BackButton = () => {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(-1)}>Browser Back</button>;
+};
 const unexpectedRequest = (path: string): never => {
   throw new Error(`Unexpected request to ${path}`);
 };
@@ -77,6 +94,7 @@ it.each([
   });
 
   const modelLink = await screen.findByRole('link', { name: 'draft-model' });
+  expect(modelLink).toHaveAttribute('href', `${modelsUrl}/view/draft-model`);
   expect(screen.getByRole('cell', { name: label })).toBeVisible();
   expect(screen.getByRole('cell', { name: 'site-a' })).toBeVisible();
   expect(screen.queryByRole('link', { name: 'Deploy model' })).toBeNull();
@@ -135,7 +153,7 @@ it('denies a tenant user before any Models request', async () => {
   expect(requests).toEqual([]);
 });
 
-it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUrl}/draft-model/edit`])(
+it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUrl}/edit/draft-model`])(
   'shows not found at %s without redirecting or making a Models request',
   async (path) => {
     const requests = setup(path, true, unexpectedRequest);
@@ -143,8 +161,65 @@ it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUr
     expect(await screen.findByText('Page not found')).toBeVisible();
     expect(screen.getByLabelText('Current path')).toHaveTextContent(path);
     expect(requests).toEqual([]);
+    expect(screen.getByRole('link', { name: 'Go to Overview' })).toHaveAttribute(
+      'href',
+      '/extensions/ai-grid/overview',
+    );
   },
 );
+
+const modelReply = (id: string) => (path: string) => {
+  if (path === `${consolePrefix}/api/v1/config`) return Response.json({ data: { fakeBackend: true } });
+  if (path === `${consolePrefix}/ai_grid.v1.Models/Get`) return Response.json({ object: { id } });
+  if (path === `${consolePrefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
+  if (path === `${consolePrefix}/ai_grid.v1.Models/ListLocations`) return Response.json({ items: [] });
+  return unexpectedRequest(path);
+};
+
+it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', async (id) => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
+  const path = `${modelsUrl}/view/${id}`;
+  setup(path, true, modelReply(id));
+
+  expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(path);
+});
+
+it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', async (id) => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
+  const path = `${modelsUrl}/edit/${id}`;
+  setup(path, true, modelReply(id));
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Edit model' })).toBeVisible();
+  expect(screen.getByRole('link', { name: id })).toHaveAttribute('href', `${modelsUrl}/view/${id}`);
+  expect(screen.getByLabelText('Current path').textContent).toBe(path);
+});
+
+it('opens the creation wizard at the canonical deploy path', async () => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
+  setup(`${modelsUrl}/deploy`, true, modelReply('deploy'));
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Deploy model' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/deploy`);
+});
+
+it.each([
+  ['/extensions/ai-grid', '/extensions/ai-grid/overview'],
+  [`${modelsUrl}/granite`, `${modelsUrl}/view/granite`],
+  [`${modelsUrl}/granite/edit`, `${modelsUrl}/edit/granite`],
+  [`${modelsUrl}/deploy/edit`, `${modelsUrl}/edit/deploy`],
+])('replaces the bookmark %s and preserves its URL suffix', async (legacy, canonical) => {
+  const suffix = '?filter=one%20two&filter=three#details';
+  setup(`${legacy}${suffix}`, true, (path) => {
+    if (path === `${modelsRpc}/Get`) return Response.json({ object: { id: 'granite' } });
+    return modelReply('granite')(path);
+  });
+
+  await waitFor(() => expect(screen.getByLabelText('Current path').textContent).toBe(`${canonical}${suffix}`));
+  await userEvent.click(screen.getByRole('button', { name: 'Browser Back' }));
+  expect(await screen.findByRole('heading', { name: 'OSAC clusters' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe('/clusters');
+});
 
 it('keeps the invalid coordinates help link inside the AI grid plugin', async () => {
   const cluster = {
@@ -201,4 +276,28 @@ it('opens notification history from toast overflow and the persistent badge', as
   expect(
     within(screen.getByRole('dialog', { name: 'AI grid notifications' })).getByText('Model saved to Git'),
   ).toBeVisible();
+});
+
+const SaveDeployModel = () => {
+  const { submitWrite } = useBackgroundWrites();
+  return (
+    <button
+      onClick={() =>
+        void submitWrite({ subject: 'model', op: 'create', id: 'deploy', name: 'deploy' }, async () => undefined)
+      }
+    >
+      Save deploy model
+    </button>
+  );
+};
+
+it('links a write notification for the model named deploy to its details', async () => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
+  setup('/extensions/ai-grid/organizations', true, modelReply('deploy'), <SaveDeployModel />);
+  await screen.findByText('Page not found');
+  await userEvent.click(screen.getByRole('button', { name: 'Save deploy model' }));
+
+  await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'deploy' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/deploy`);
 });
