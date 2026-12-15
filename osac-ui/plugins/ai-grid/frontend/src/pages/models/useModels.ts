@@ -13,8 +13,9 @@ import {
 } from '../../gen-fulfillment/osac/public/v1/models_service-Models_connectquery';
 import { skipToken, useQuery as useReactQuery } from '@tanstack/react-query';
 import { toServiceError } from '../../api/connect/errors';
+import { statusOf } from '../../notifications/writeWatches';
 import { useBackgroundWrites, type WriteOutcome } from '../../notifications/useBackgroundWrites';
-import { sentModelFields } from '../../notifications/writeFields';
+import { sentFulfillmentModelFields, sentModelFields } from '../../notifications/writeFields';
 import {
   type ModelsGetResponse,
   type ModelsListPlacementClustersResponse,
@@ -170,6 +171,8 @@ export const useModelWrites = (): ModelWrites => {
       createModel: (input, draft) => {
         if (fulfillment) {
           return call(async () => {
+            const request = fulfillmentCreateRequestOf(input);
+            const expected = await sentFulfillmentModelFields(request.object);
             await checkPlacement(fulfillment, input.clusters);
             return submitWrite(
               {
@@ -178,15 +181,12 @@ export const useModelWrites = (): ModelWrites => {
                 op: 'create',
                 id: input.name,
                 name: input.displayName.trim() || input.name,
+                expected,
                 clusters: input.clusters,
                 draft,
               },
               async () => {
-                const response = await callUnaryMethod(
-                  fulfillment,
-                  createFulfillmentModel,
-                  fulfillmentCreateRequestOf(input),
-                );
+                const response = await callUnaryMethod(fulfillment, createFulfillmentModel, request);
                 if (response.object?.id !== input.name) {
                   throw new ConnectError('The response did not identify the created model.', Code.Unavailable);
                 }
@@ -228,6 +228,7 @@ export const useModelWrites = (): ModelWrites => {
                   object: { ...object, spec: { ...spec, model: { ...spec.model, name: model.modelName } } },
                 }
               : request;
+            const expected = await sentFulfillmentModelFields(publicRequest.object, publicRequest.updateMask?.paths);
             if (spec.placement) await checkPlacement(fulfillment, input.clusters);
             return submitWrite(
               {
@@ -237,6 +238,8 @@ export const useModelWrites = (): ModelWrites => {
                 id: model.id,
                 name: input.displayName.trim() || model.id,
                 version: model.version,
+                expected,
+                initialStatus: statusOf({ version: model.version, model }),
                 clusters: input.clusters.length ? input.clusters : model.selectedClusters,
               },
               async () => {
@@ -246,6 +249,8 @@ export const useModelWrites = (): ModelWrites => {
                 }
                 return response;
               },
+              undefined,
+              ({ object }) => object?.metadata?.version,
             );
           });
         }

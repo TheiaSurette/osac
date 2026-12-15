@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo, type PropsWithChildren } from 'react';
 import { Alert, PageSection } from '@patternfly/react-core';
 import { TransportProvider } from '@connectrpc/connect-query';
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { ServiceError } from '../api/ConsoleService';
 import { createConsoleTransport } from '../api/connect/transport';
 import { ByParams } from '../components/ByParams';
@@ -12,6 +12,7 @@ import { ErrorState } from '../components/states/ErrorState';
 import { FullPageState } from '../components/states/FullPageState';
 import { NotFoundState } from '../components/states/NotFoundState';
 import { useConsoleSession } from '../context/useConsoleSession';
+import { MODEL_NOTIFICATION_SOURCE } from '../notifications/fulfillmentModelWatch';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
@@ -125,7 +126,8 @@ const RouteTransports = ({ children, routing }: PropsWithChildren<{ routing: Api
 
 const ConfiguredRoutes = () => {
   const { configError, reloadConfig } = useConsoleSession();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname, search } = location;
   const routing = usePluginRouting();
   if (configError) {
     return (
@@ -141,6 +143,30 @@ const ConfiguredRoutes = () => {
     );
   }
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
+  const source = new URLSearchParams(search).get(MODEL_NOTIFICATION_SOURCE);
+  const modelRoot = pluginSectionPath('models');
+  if (source !== null && (pathname === modelRoot || pathname.startsWith(`${modelRoot}/`))) {
+    if (source !== routing.models) {
+      return (
+        <PageSection>
+          <FullPageState title="This model link uses a different API">
+            Select the originating Models API to use this link. <Link to={modelRoot}>Go to Models</Link>
+          </FullPageState>
+        </PageSection>
+      );
+    }
+    const query = search
+      .slice(1)
+      .split('&')
+      .filter((value) => !value.startsWith(`${MODEL_NOTIFICATION_SOURCE}=`));
+    return (
+      <Navigate
+        to={{ ...location, search: query.length ? `?${query.join('&')}` : '' }}
+        state={location.state}
+        replace
+      />
+    );
+  }
 
   return (
     <RouteTransports routing={routing} key={JSON.stringify(routing)}>

@@ -737,3 +737,27 @@ it('opens a model’s referencing subscription and shows the customer as plain t
   expect(screen.queryByRole('link', { name: 'Customer account' })).not.toBeInTheDocument();
   expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionViewUrl);
 });
+
+it('does not follow a stored public model action to a provider model with the same ID', async () => {
+  window.sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'public-widget',
+        title: 'Model Widget is ready',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: false,
+        actions: [{ title: 'View model', to: '/extensions/ai-grid/models/view/widget?model-api=fulfillment' }],
+      },
+    ]),
+  );
+  const requests = setup('/extensions/ai-grid/clusters', true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    return unexpectedRequest(path);
+  });
+  await userEvent.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { name: 'This model link uses a different API' })).toBeVisible();
+  expect(requests.some((path) => path.endsWith('Models/Get'))).toBe(false);
+});
