@@ -64,9 +64,8 @@ export const ModelsPage: React.FC = () => {
   const { user } = useConsoleSession();
   const { modelsPath, showSkeleton = false } = useCatalogPages();
   const readOnly = !!useModelReadTransport();
-  const createTransport = useModelWriteTransport();
-  const canWrite = !!user?.isProviderAdmin && !readOnly;
-  const canDeploy = !!user?.isProviderAdmin && (!readOnly || !!createTransport);
+  const writeTransport = useModelWriteTransport();
+  const canWrite = !!user?.isProviderAdmin && (!readOnly || !!writeTransport);
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<{ index: number; direction: 'asc' | 'desc' }>({
     index: STATUS_COLUMN,
@@ -109,7 +108,7 @@ export const ModelsPage: React.FC = () => {
     setStatusModelId(undefined);
   }
 
-  const deployButton = canDeploy ? (
+  const deployButton = canWrite ? (
     <Button component={(props) => <Link {...props} to={`${modelsPath}/deploy`} />}>Deploy model</Button>
   ) : null;
 
@@ -123,7 +122,7 @@ export const ModelsPage: React.FC = () => {
     if (loaded && models.length === 0) {
       return (
         <EmptyListState title="No models" action={deployButton}>
-          {readOnly && !canDeploy
+          {readOnly && !canWrite
             ? 'No models are available through Fulfillment.'
             : 'To serve models on clusters in the AI grid, deploy one.'}
         </EmptyListState>
@@ -143,7 +142,7 @@ export const ModelsPage: React.FC = () => {
                 value={filter}
                 onChange={setFilter}
               />
-              {canDeploy && (
+              {canWrite && (
                 <ToolbarItem>
                   {loaded ? deployButton : <Skeleton aria-hidden="true" width="8rem" height="2.25rem" />}
                 </ToolbarItem>

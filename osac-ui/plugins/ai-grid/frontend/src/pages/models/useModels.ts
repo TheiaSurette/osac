@@ -4,8 +4,13 @@
 // refetches every Models query once they land.
 import { useEffect, useMemo, useRef } from 'react';
 import { callUnaryMethod, useQuery, useTransport } from '@connectrpc/connect-query';
-import { Code, ConnectError } from '@connectrpc/connect';
-import { create as createFulfillmentModel } from '../../gen-fulfillment/osac/public/v1/models_service-Models_connectquery';
+import { Code, ConnectError, type Transport } from '@connectrpc/connect';
+import {
+  create as createFulfillmentModel,
+  delete$ as deleteFulfillmentModel,
+  get as getFulfillmentModel,
+  update as updateFulfillmentModel,
+} from '../../gen-fulfillment/osac/public/v1/models_service-Models_connectquery';
 import { skipToken, useQuery as useReactQuery } from '@tanstack/react-query';
 import { toServiceError } from '../../api/connect/errors';
 import { useBackgroundWrites, type WriteOutcome } from '../../notifications/useBackgroundWrites';
@@ -116,6 +121,12 @@ export type ModelWrites = {
   loadModel: (id: string) => Promise<ModelView | undefined>;
 };
 
+const requireModelVersion = (model: ModelView) => {
+  if (model.version <= 0) {
+    throw new ConnectError(`Reload model ${model.id} to get its current version.`, Code.FailedPrecondition);
+  }
+};
+
 /**
  * Models/Create, Update and Delete, sent from the app root (useBackgroundWrites): a write that
  * outlasts the form's short wait keeps running when the form leaves, and the notification center
@@ -126,6 +137,7 @@ export type ModelWrites = {
 export const useModelWrites = (): ModelWrites => {
   const transport = useTransport();
   const fulfillment = useModelWriteTransport();
+  const fulfillmentReads = useModelReadTransport();
   const { submitWrite } = useBackgroundWrites();
   const pendingPlacementCheck = useRef<AbortController>(undefined);
   useEffect(() => () => pendingPlacementCheck.current?.abort(), [fulfillment]);
@@ -137,23 +149,26 @@ export const useModelWrites = (): ModelWrites => {
         throw toServiceError(err);
       }
     };
+    const checkPlacement = async (service: Transport, clusters: string[]) => {
+      if (!clusters.length) throw new ConnectError('Select at least one cluster.', Code.InvalidArgument);
+      const controller = new AbortController();
+      pendingPlacementCheck.current?.abort();
+      pendingPlacementCheck.current = controller;
+      const eligible = await loadFulfillmentPlacementClusters(service, controller.signal);
+      controller.signal.throwIfAborted();
+      const removed = clusters.filter((name) => !eligible.includes(name));
+      if (removed.length) {
+        throw new ConnectError(
+          `Selected clusters are no longer available: ${removed.join(', ')}.`,
+          Code.InvalidArgument,
+        );
+      }
+    };
     return {
       createModel: (input, draft) => {
         if (fulfillment) {
           return call(async () => {
-            if (!input.clusters.length) throw new ConnectError('Select at least one cluster.', Code.InvalidArgument);
-            const controller = new AbortController();
-            pendingPlacementCheck.current?.abort();
-            pendingPlacementCheck.current = controller;
-            const eligible = await loadFulfillmentPlacementClusters(fulfillment, controller.signal);
-            controller.signal.throwIfAborted();
-            const removed = input.clusters.filter((name) => !eligible.includes(name));
-            if (removed.length) {
-              throw new ConnectError(
-                `Selected clusters are no longer available: ${removed.join(', ')}.`,
-                Code.InvalidArgument,
-              );
-            }
+            await checkPlacement(fulfillment, input.clusters);
             return submitWrite(
               {
                 origin: 'fulfillment',
@@ -198,6 +213,40 @@ export const useModelWrites = (): ModelWrites => {
       updateModel: async (model, input) => {
         const request = updateRequestOf(model, input);
         if (!request) return false;
+        if (fulfillment) {
+          return call(async () => {
+            requireModelVersion(model);
+            const { object } = request;
+            const { spec } = object;
+            // Fulfillment replaces spec.model as a whole. Keep the last served name in the request
+            // when a user changes only the URI. The service decides when to normalize it to the ID.
+            const publicRequest = spec.model
+              ? {
+                  ...request,
+                  object: { ...object, spec: { ...spec, model: { ...spec.model, name: model.modelName } } },
+                }
+              : request;
+            if (spec.placement) await checkPlacement(fulfillment, input.clusters);
+            return submitWrite(
+              {
+                origin: 'fulfillment',
+                subject: 'model',
+                op: 'update',
+                id: model.id,
+                name: input.displayName.trim() || model.id,
+                version: model.version,
+                clusters: input.clusters.length ? input.clusters : model.selectedClusters,
+              },
+              async () => {
+                const response = await callUnaryMethod(fulfillment, updateFulfillmentModel, publicRequest);
+                if (response.object?.id !== model.id) {
+                  throw new ConnectError('The response did not identify the updated model.', Code.Unavailable);
+                }
+                return response;
+              },
+            );
+          });
+        }
         return call(() =>
           submitWrite(
             {
@@ -214,20 +263,45 @@ export const useModelWrites = (): ModelWrites => {
         );
       },
       deleteModel: (model) =>
-        call(() =>
-          submitWrite(
+        call(() => {
+          if (fulfillment) {
+            requireModelVersion(model);
+            return submitWrite(
+              {
+                origin: 'fulfillment',
+                subject: 'model',
+                op: 'delete',
+                id: model.id,
+                name: titleOf(model),
+                version: model.version,
+                clusters: model.selectedClusters,
+              },
+              () =>
+                callUnaryMethod(fulfillment, deleteFulfillmentModel, { id: model.id, resourceVersion: model.version }),
+            );
+          }
+          return submitWrite(
             { subject: 'model', op: 'delete', id: model.id, name: titleOf(model), clusters: model.selectedClusters },
             () =>
               // The version the user confirmed: a stale one is Aborted (ModelsDeleteRequest.resource_version).
               callUnaryMethod(transport, delete$, { id: model.id, resourceVersion: model.version }),
-          ),
-        ),
+          );
+        }),
       loadModel: async (id) => {
+        if (fulfillmentReads) {
+          return call(async () => {
+            const { object } = await callUnaryMethod(fulfillmentReads, getFulfillmentModel, { id });
+            if (object?.id !== id) {
+              throw new ConnectError('The response did not identify the model.', Code.Unavailable);
+            }
+            return toModelView(object);
+          });
+        }
         const { object } = await call(() => callUnaryMethod(transport, get, { id }));
         return object && toModelView(object);
       },
     };
-  }, [transport, fulfillment, submitWrite]);
+  }, [transport, fulfillment, fulfillmentReads, submitWrite]);
 };
 
 /**

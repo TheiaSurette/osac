@@ -130,7 +130,6 @@ const ConfiguredRoutes = () => {
     );
   }
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
-  const fulfillmentModelsEnabled = routing.models === 'fulfillment';
 
   return (
     <RouteTransports routing={routing} key={JSON.stringify(routing)}>
@@ -176,13 +175,9 @@ const ConfiguredRoutes = () => {
                 <Route
                   path="models/:id/edit"
                   element={
-                    fulfillmentModelsEnabled ? (
-                      <PluginNotFound />
-                    ) : (
-                      <ByParams>
-                        <ModelEditPage />
-                      </ByParams>
-                    )
+                    <ByParams>
+                      <ModelEditPage />
+                    </ByParams>
                   }
                 />
                 <Route path="subscriptions" element={<SubscriptionsPage />} />

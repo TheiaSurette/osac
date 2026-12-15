@@ -8,12 +8,8 @@
 // and environment go in its own spec (modelHardware.ts).
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import type { ModelsCreateRequestSchema, ModelsUpdateRequestSchema } from '../../gen/ai_grid/v1/models_service_pb';
-import type { ModelEnvVarSchema, ModelPlacementSchema } from '../../gen/ai_grid/v1/model_type_pb';
 import { RUNTIME_ARGS_ENV, runtimeArgsOf, withRuntimeArgs, type EnvVar } from './fields/runtimeArgs';
 import { DESCRIPTION, DISPLAY_NAME, type ModelView } from './modelView';
-
-type PlacementInit = MessageInitShape<typeof ModelPlacementSchema>;
-type EnvInit = MessageInitShape<typeof ModelEnvVarSchema>;
 
 /** The wizard's fields. */
 export type ModelInput = {
@@ -150,17 +146,14 @@ const editedRequests = (model: ModelView, input: ModelInput): Record<string, str
  * version the page read (`lock`). The requests, the env and the annotations are whole fields on the
  * wire, so they go back as loaded with the change applied; undefined when nothing changed.
  */
-export const updateRequestOf = (
-  model: ModelView,
-  input: ModelInput,
-): MessageInitShape<typeof ModelsUpdateRequestSchema> | undefined => {
+export const updateRequestOf = (model: ModelView, input: ModelInput) => {
   const paths: string[] = [];
   const spec: {
     model?: { uri: string };
     replicas?: number;
     baseRefs?: string[];
-    main?: { image?: string; requests?: Record<string, string>; env?: EnvInit[] };
-    placement?: PlacementInit;
+    main?: { image?: string; requests?: Record<string, string>; env?: EnvVar[] };
+    placement?: ReturnType<typeof namedPlacement>;
   } = {};
   let annotations: Record<string, string> | undefined;
   // The URI only: the backend serves a model as its id whatever an update sends (normalizeServedName).
@@ -223,5 +216,5 @@ export const updateRequestOf = (
     },
     updateMask: { paths },
     lock: true,
-  };
+  } satisfies MessageInitShape<typeof ModelsUpdateRequestSchema>;
 };

@@ -204,6 +204,23 @@ it('rejects a selected target that stops being eligible before Create', async ()
   expect(writes).toEqual([]);
 });
 
+it('holds Create when the public placement service reports a cluster name twice', async () => {
+  const user = userEvent.setup();
+  const { setTargets, writes } = setup(`${base}/deploy`);
+  await toDeployment(user);
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  await selectTarget(user);
+  setTargets(['public-target', 'public-target']);
+  await user.click(await screen.findByRole('button', { name: 'Deploy' }));
+
+  expect(
+    await screen.findByText(
+      'Placement requires unique cluster names. The service returned duplicate names for public-target.',
+    ),
+  ).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 it('uses deprecated public locations as cluster names when placement is unimplemented', async () => {
   const user = userEvent.setup();
   const { requests } = setup(`${base}/deploy`, {
