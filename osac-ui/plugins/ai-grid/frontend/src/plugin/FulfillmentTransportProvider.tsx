@@ -1,4 +1,5 @@
 import { useMemo, type PropsWithChildren } from 'react';
+import { FulfillmentDirectoryContext } from '../pages/organizations/tenantDirectory';
 import { createConsoleTransport } from '../api/connect/transport';
 import { ModelReadTransportContext } from '../pages/models/modelReadTransport';
 import { type ApiRouting, guardApiRouting } from './apiRouting';
@@ -19,11 +20,20 @@ const FulfillmentTransportProvider = ({ children, checkSession, routing }: Props
       }),
     [checkSession, routing],
   );
+  const directory = useMemo(
+    () =>
+      routing.tenants === 'fulfillment'
+        ? { transport, tenantOrganizationIds: routing.tenantOrganizationIds }
+        : undefined,
+    [routing, transport],
+  );
   return (
     <FulfillmentTransportContext.Provider value={transport}>
-      <ModelReadTransportContext.Provider value={routing.models === 'fulfillment' ? transport : undefined}>
-        {children}
-      </ModelReadTransportContext.Provider>
+      <FulfillmentDirectoryContext.Provider value={directory}>
+        <ModelReadTransportContext.Provider value={routing.models === 'fulfillment' ? transport : undefined}>
+          {children}
+        </ModelReadTransportContext.Provider>
+      </FulfillmentDirectoryContext.Provider>
     </FulfillmentTransportContext.Provider>
   );
 };

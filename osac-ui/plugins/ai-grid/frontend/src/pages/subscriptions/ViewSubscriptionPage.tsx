@@ -5,6 +5,7 @@
 // Telemetry is dropped; a viewer gets no actions; the console adds the Organization. The page
 // has one view, so it shows its sections without odh-dashboard's single "Details" tab, and its status
 // beside its title, as every details page does. It reads Subscriptions/Get over Connect.
+import { useOrganizationDirectory } from '../organizations/tenantDirectory';
 import { createPath, Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Breadcrumb, BreadcrumbItem, Flex } from '@patternfly/react-core';
 import { MaasModelsSection } from '../../components/MaasModelsSection';
@@ -28,7 +29,7 @@ import {
   toTokenLimits,
 } from './subscriptionText';
 import { displayNameOf } from '../models/modelView';
-import { useOrganizations, useSubscription } from './useSubscriptions';
+import { useSubscription } from './useSubscriptions';
 import { OrganizationName } from './OrganizationName';
 import { SubscriptionDetailsSection } from './viewSubscription/SubscriptionDetailsSection';
 import { SubscriptionGroupsSection } from './viewSubscription/SubscriptionGroupsSection';
@@ -78,7 +79,7 @@ export const ViewSubscriptionPage: React.FC = () => {
   const { id = '' } = useParams<{ id: string }>();
   const location = useLocation();
   const { data: info, loaded, error, refresh } = useSubscription(id, { poll: true });
-  const { data: organizations, known: organizationsKnown } = useOrganizations();
+  const { data: organizations, known: organizationsKnown } = useOrganizationDirectory();
   const { user } = useConsoleSession();
   const { subscriptionsPath } = useCatalogPages();
   const canWrite = !!user?.isProviderAdmin;

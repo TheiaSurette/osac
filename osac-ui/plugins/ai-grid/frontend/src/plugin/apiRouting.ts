@@ -10,6 +10,7 @@ const apiRouting = z.strictObject({
   subscriptions: service,
   clusters: service,
   writesPaused: z.array(resourceGroup).default([]),
+  tenantOrganizationIds: z.record(z.string().min(1), z.string().min(1)).default({}),
 });
 
 export type ApiRouting = z.output<typeof apiRouting>;
@@ -68,12 +69,18 @@ export const parseApiRouting = (config: string | undefined): ApiRouting => {
   if (!result.success) {
     throw new Error('Check the resource groups, API sources, and paused writes in the API routing configuration.');
   }
-  const { tenants, models, subscriptions, clusters } = result.data;
+  const { tenants, models, subscriptions, clusters, tenantOrganizationIds } = result.data;
   if (
-    [tenants, subscriptions, clusters].includes('fulfillment') ||
-    (models === 'fulfillment' && !import.meta.env.DEV)
+    [subscriptions, clusters].includes('fulfillment') ||
+    ([tenants, models].includes('fulfillment') && !import.meta.env.DEV)
   ) {
     throw new Error('The selected Fulfillment APIs are unavailable for this deployment.');
+  }
+  if (tenants === 'fulfillment') {
+    const organizationIds = Object.values(tenantOrganizationIds);
+    if (!organizationIds.length || new Set(organizationIds).size !== organizationIds.length) {
+      throw new Error('Configure a one-to-one OSAC tenant and organization mapping for the tenant fixture.');
+    }
   }
   return result.data;
 };

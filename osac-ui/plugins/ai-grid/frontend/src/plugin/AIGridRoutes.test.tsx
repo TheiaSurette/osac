@@ -608,27 +608,51 @@ const subscriptionReply = (path: string) => {
   return unexpectedRequest(path);
 };
 
-it('offers the Fulfillment model ID in the subscription picker while keeping writes paused', async () => {
-  apiRouting = fulfillmentRouting;
-  const requests = setup(`${subscriptionsUrl}/create`, true, (path) => {
-    if (path === `${modelsRpc}/List`) {
-      return Response.json({
-        total: 1,
-        size: 1,
-        items: [{ id: 'public-granite', metadata: { annotations: { 'openshift.io/display-name': 'Public Granite' } } }],
-      });
-    }
-    return subscriptionReply(path);
-  });
-  await userEvent.click(await screen.findByRole('button', { name: 'Add models' }));
-  const picker = await screen.findByRole('dialog', { name: 'Add models' });
-  await userEvent.click(within(picker).getByRole('checkbox', { name: 'Select Public Granite' }));
-  await userEvent.click(within(picker).getByRole('button', { name: 'Add' }));
-  await waitFor(() => expect(picker).not.toBeInTheDocument());
-  expect(screen.getByText('Public Granite')).toBeVisible();
-  expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
-  expect(screen.getByRole('button', { name: 'Create subscription' })).toHaveAttribute('aria-disabled', 'true');
-});
+it.each(['provider', 'fulfillment'])(
+  'offers Fulfillment models alongside %s organizations while keeping subscription writes paused',
+  async (tenants) => {
+    apiRouting = JSON.stringify({
+      models: 'fulfillment',
+      tenants,
+      tenantOrganizationIds: { 'tenant-a': 'customer-id' },
+    });
+    const requests = setup(`${subscriptionsUrl}/create`, true, (path) => {
+      if (path === `${modelsRpc}/List`) {
+        return Response.json({
+          total: 1,
+          size: 1,
+          items: [
+            { id: 'public-granite', metadata: { annotations: { 'openshift.io/display-name': 'Public Granite' } } },
+          ],
+        });
+      }
+      if (path === '/api/fulfillment/osac.public.v1.Tenants/List') {
+        return Response.json({
+          total: 1,
+          size: 1,
+          items: [{ id: 'tenant-a', metadata: { name: 'Public organization' } }],
+        });
+      }
+      return subscriptionReply(path);
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Add models' }));
+    const picker = await screen.findByRole('dialog', { name: 'Add models' });
+    await userEvent.click(within(picker).getByRole('checkbox', { name: 'Select Public Granite' }));
+    await userEvent.click(within(picker).getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(picker).not.toBeInTheDocument());
+    expect(screen.getByText('Public Granite')).toBeVisible();
+    expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+    expect(screen.getByRole('button', { name: 'Create subscription' })).toHaveAttribute('aria-disabled', 'true');
+    const organization = screen.getByRole('combobox', { name: 'Organization' });
+    await waitFor(() => expect(organization).toBeEnabled());
+    await userEvent.click(organization);
+    expect(
+      await screen.findByRole('option', {
+        name: tenants === 'fulfillment' ? 'Public organization' : 'Customer account',
+      }),
+    ).toBeVisible();
+  },
+);
 
 it('filters the public catalog by the IDs referenced by provider subscriptions', async () => {
   apiRouting = fulfillmentRouting;
