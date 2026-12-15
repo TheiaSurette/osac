@@ -114,7 +114,7 @@ it.each([
   await userEvent.click(modelLink);
   expect(await screen.findByText('hf://example/model')).toBeVisible();
   expect(within(screen.getByTestId('model-phase')).getByText(label)).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Actions' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Actions for draft-model' })).toBeVisible();
   expect(requests.filter((path) => path.startsWith(modelsRpc))).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
 });
 
@@ -442,21 +442,15 @@ it('denies a tenant user before any Models request', async () => {
   expect(requests).toEqual([]);
 });
 
-it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/edit/draft-model`])(
-  'shows not found at %s without redirecting or making a Models request',
-  async (path) => {
-    apiRouting = fulfillmentRouting;
-    const requests = setup(path, true, unexpectedRequest);
-
-    expect(await screen.findByText('Page not found')).toBeVisible();
-    expect(screen.getByLabelText('Current path')).toHaveTextContent(path);
-    expect(requests).toEqual([]);
-    expect(screen.getByRole('link', { name: 'Go to Overview' })).toHaveAttribute(
-      'href',
-      '/extensions/ai-grid/overview',
-    );
-  },
-);
+it('shows not found for the plugin Organizations route without a Models request', async () => {
+  const path = '/extensions/ai-grid/organizations';
+  apiRouting = fulfillmentRouting;
+  const requests = setup(path, true, unexpectedRequest);
+  expect(await screen.findByText('Page not found')).toBeVisible();
+  expect(screen.getByLabelText('Current path')).toHaveTextContent(path);
+  expect(requests).toEqual([]);
+  expect(screen.getByRole('link', { name: 'Go to Overview' })).toHaveAttribute('href', '/extensions/ai-grid/overview');
+});
 
 const modelReply = (id: string) => (path: string) => {
   if (path === `${consolePrefix}/api/v1/provider-config`) return Response.json({ data: { fakeBackend: true } });

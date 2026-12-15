@@ -58,7 +58,8 @@ returning to the tab.
 Tenants, Models, Subscriptions and Clusters default to `provider`. In a Vite
 development build, set `models: fulfillment` to browse Models in the list,
 details, Overview and subscription selectors through the OSAC
-`/api/fulfillment` proxy. Update and delete remain unavailable in that mode.
+`/api/fulfillment` proxy. The same switch enables model deployment, editing and
+deletion against public Fulfillment fixtures.
 The plugin pauses subscription writes while those workflows use different API sources.
 The plugin reports
 invalid or unavailable sources and prevents affected API requests. Perses uses
@@ -66,9 +67,13 @@ its own configuration and relay.
 
 The development Models switch also enables the deploy wizard. It reads eligible
 cluster names from public Models and uses the provider's Clusters API for site
-and hardware context. The wizard supports fixed replicas or KEDA scaling and
-sends the All rollout strategy. Production stays on the provider path until the
-merged MaaS service, placement explanations, hardware, and policy behavior are
+and hardware context. Placement changes require unique cluster names. The
+wizard supports fixed replicas or KEDA scaling and
+sends the All rollout strategy for a new model. Editing sends a locked update
+for changed fields, and deletion requires a current version. Subscription
+references are shown from the configured subscription read service. Production
+stays on the provider path until the merged MaaS service, placement explanations,
+hardware, and policy behavior are
 verified. Fulfillment writes with an uncertain outcome stay recorded at their
 source for reconciliation. The console never replays them against the provider.
 
