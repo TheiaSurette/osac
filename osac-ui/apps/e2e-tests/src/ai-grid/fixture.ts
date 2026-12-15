@@ -45,6 +45,8 @@ const clusters = [
   },
 ];
 
+const organization = { id: 'org-research', metadata: { name: 'org-research' } };
+
 const initialSubscription = {
   id: 'research',
   metadata: {
@@ -99,6 +101,7 @@ interface GridFixture {
   provider: string;
   requests: URL[];
   shell: boolean;
+  useTenantSession: () => void;
   setAccess: (access: 'admin' | 'denied' | 'expired') => void;
 }
 
@@ -111,6 +114,7 @@ export const test = base.extend<{ grid: GridFixture }>({
     const requests: URL[] = [];
     const unexpected: string[] = [];
     let access: 'admin' | 'denied' | 'expired' = 'admin';
+    let tenantSession = false;
     let subscription: typeof initialSubscription | undefined = structuredClone(initialSubscription);
     await page.route('**/*', async (route) => {
       const request = route.request();
@@ -140,12 +144,25 @@ export const test = base.extend<{ grid: GridFixture }>({
           return route.fulfill({ json: [{ id: pluginId, url: assetsOrigin + assetsPrefix }] });
         case '/api/login/info':
           return route.fulfill({
-            json: { username: 'browser-fixture', roles: ['cloud-provider-admin'], groups: [] },
+            json: {
+              username: 'browser-fixture',
+              roles: tenantSession ? [] : ['cloud-provider-admin'],
+              groups: [],
+              tenantId: tenantSession ? organization.id : '',
+            },
           });
         case '/api/login/refresh':
           return route.fulfill({ json: { expiresIn: 3600 } });
         case '/api/fulfillment/osac.public.v1.Capabilities/Get':
-          return route.fulfill({ json: {} });
+          return route.fulfill({
+            json: tenantSession ? { enabledServices: ['SERVICE_TIER_CAAS'] } : {},
+          });
+        case '/api/fulfillment/osac.public.v1.Clusters/List':
+        case '/api/fulfillment/osac.public.v1.ClusterVersions/List':
+        case '/api/fulfillment/osac.public.v1.Projects/List':
+          return route.fulfill({ json: { items: [], size: 0, total: 0 } });
+        case '/api/fulfillment/osac.public.v1.SelfSubjectAccessReviews/Create':
+          return route.fulfill({ json: { object: { status: { allowed: false } } } });
         case '/api/fulfillment/osac.public.v1.Tenants/List':
         case '/api/fulfillment/osac.private.v1.Tenants/List':
           return route.fulfill({ json: { items: [] } });
@@ -202,9 +219,14 @@ export const test = base.extend<{ grid: GridFixture }>({
           subscription = undefined;
           return route.fulfill({ json: {} });
         case `${provider}/ai_grid.v1.Tenants/List`:
-          return route.fulfill({
-            json: { items: [{ id: 'org-research', metadata: { name: 'org-research' } }] },
-          });
+          return route.fulfill({ json: { items: [organization] } });
+        case `${provider}/ai_grid.v1.Tenants/Get`: {
+          const { id } = JSON.parse(
+            url.searchParams.get('message') ?? request.postData() ?? '{}',
+          ) as { id?: string };
+          if (id !== organization.id) throw new Error(`Unexpected organization ID ${id}`);
+          return route.fulfill({ json: { object: organization } });
+        }
         case `${provider}/ai_grid.v1.Models/ListPlacementClusters`:
           return route.fulfill({ json: { clusters: ['site-a'] } });
         case `${provider}/perses/api/api/v1/projects/ai-grid/dashboards`:
@@ -223,6 +245,9 @@ export const test = base.extend<{ grid: GridFixture }>({
       provider,
       requests,
       shell,
+      useTenantSession: () => {
+        tenantSession = true;
+      },
       setAccess: (next) => {
         access = next;
       },

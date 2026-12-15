@@ -67,6 +67,38 @@ test('opens a deployed model through Overview and preserves it on reload and bro
   await expect(page.getByRole('heading', { name: 'site-a', level: 1 })).toBeVisible();
 });
 
+test('keeps the OSAC Clusters route on the host service', async ({ page, grid }) => {
+  test.skip(!grid.shell, 'Exercises the host route for a tenant session');
+  grid.useTenantSession();
+  await page.goto('/clusters');
+  await expect(page).toHaveURL('/clusters');
+  await expect(page.getByRole('heading', { name: 'Clusters', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No clusters found' })).toBeVisible();
+  expect(
+    grid.requests.some((url) => url.pathname === '/api/fulfillment/osac.public.v1.Clusters/List'),
+  ).toBe(true);
+  expect(grid.requests.some((url) => url.pathname.startsWith(`${grid.provider}/`))).toBe(false);
+});
+
+test('keeps standalone Organizations list and details on the provider service', async ({
+  page,
+  grid,
+}) => {
+  test.skip(grid.shell, 'Organizations belongs to the standalone console');
+  await page.goto('/');
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Organizations', exact: true })
+    .click();
+  await expect(page).toHaveURL('/organizations');
+  await expect(page.getByRole('heading', { name: 'Organizations', level: 1 })).toBeVisible();
+  await page.getByRole('link', { name: 'org-research' }).click();
+  await expect(page).toHaveURL('/organizations/org-research');
+  await expect(page.getByRole('heading', { name: 'org-research', level: 1 })).toBeVisible();
+  expect(grid.requests.some((url) => url.pathname === '/ai_grid.v1.Tenants/Get')).toBe(true);
+  expect(grid.requests.some((url) => url.pathname.startsWith('/api/fulfillment/'))).toBe(false);
+});
+
 test('resolves canonical and legacy model collisions in the shell', async ({ page, grid }) => {
   test.skip(!grid.shell, 'The standalone API retains its legacy URLs');
   await page.goto(`${grid.mount}/models/view/deploy`);
