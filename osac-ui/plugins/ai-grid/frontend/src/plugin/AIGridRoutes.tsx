@@ -36,16 +36,6 @@ const ModelEditPage = lazy(() => import('../pages/models/ModelEditPage').then((m
 const ModelDetailsPage = lazy(() =>
   import('../pages/models/ModelDetailsPage').then((m) => ({ default: m.ModelDetailsPage })),
 );
-const FulfillmentModelsPage = import.meta.env.DEV
-  ? lazy(() => import('./fulfillment-models/FulfillmentModelsPage').then((m) => ({ default: m.FulfillmentModelsPage })))
-  : ModelsPage;
-const FulfillmentModelDetailsPage = import.meta.env.DEV
-  ? lazy(() =>
-      import('./fulfillment-models/FulfillmentModelDetailsPage').then((m) => ({
-        default: m.FulfillmentModelDetailsPage,
-      })),
-    )
-  : ModelDetailsPage;
 const SubscriptionsPage = lazy(() =>
   import('../pages/subscriptions/SubscriptionsPage').then((m) => ({ default: m.SubscriptionsPage })),
 );
@@ -173,42 +163,28 @@ const ConfiguredRoutes = () => {
                     </ByParams>
                   }
                 />
-                {fulfillmentModelsEnabled ? (
-                  <>
-                    <Route path="models" element={<FulfillmentModelsPage />} />
-                    <Route path="models/deploy" element={<PluginNotFound />} />
-                    <Route path="models/:id/edit" element={<PluginNotFound />} />
-                    <Route
-                      path="models/:id"
-                      element={
-                        <ByParams>
-                          <FulfillmentModelDetailsPage />
-                        </ByParams>
-                      }
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Route path="models" element={<ModelsPage />} />
-                    <Route path="models/deploy" element={<ModelWizard />} />
-                    <Route
-                      path="models/:id"
-                      element={
-                        <ByParams>
-                          <ModelDetailsPage />
-                        </ByParams>
-                      }
-                    />
-                    <Route
-                      path="models/:id/edit"
-                      element={
-                        <ByParams>
-                          <ModelEditPage />
-                        </ByParams>
-                      }
-                    />
-                  </>
-                )}
+                <Route path="models" element={<ModelsPage />} />
+                <Route
+                  path="models/:id"
+                  element={
+                    <ByParams>
+                      <ModelDetailsPage />
+                    </ByParams>
+                  }
+                />
+                <Route path="models/deploy" element={fulfillmentModelsEnabled ? <PluginNotFound /> : <ModelWizard />} />
+                <Route
+                  path="models/:id/edit"
+                  element={
+                    fulfillmentModelsEnabled ? (
+                      <PluginNotFound />
+                    ) : (
+                      <ByParams>
+                        <ModelEditPage />
+                      </ByParams>
+                    )
+                  }
+                />
                 <Route path="subscriptions" element={<SubscriptionsPage />} />
                 <Route path="subscriptions/create" element={<CreateSubscriptionPage />} />
                 <Route
