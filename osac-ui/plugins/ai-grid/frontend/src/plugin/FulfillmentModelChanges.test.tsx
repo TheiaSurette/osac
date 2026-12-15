@@ -129,7 +129,7 @@ const changeUri = async (user: ReturnType<typeof userEvent.setup>) => {
 
 it('updates the public model with the locked version and preserves fields outside the mask', async () => {
   const user = userEvent.setup();
-  const { requests, updates, setVersion } = setup(`${base}/${id}`);
+  const { requests, updates, setVersion } = setup(`${base}/view/${id}`);
   expect(await screen.findByRole('heading', { level: 1, name })).toBeVisible();
   setVersion(9);
   await changeUri(user);
@@ -163,7 +163,7 @@ it.each([
   ['permission_denied', 403, 'Updating this model is denied', 'Updating this model is denied'],
 ])('keeps the edited draft after a public update replies %s', async (code, status, message, expected) => {
   const user = userEvent.setup();
-  const { requests, updates } = setup(`${base}/${id}`, {
+  const { requests, updates } = setup(`${base}/view/${id}`, {
     update: () => Response.json({ code, message }, { status }),
   });
   await changeUri(user);
@@ -177,7 +177,7 @@ it.each([
 
 it('blocks an edit request while Models writes are paused', async () => {
   const user = userEvent.setup();
-  const { requests, updates } = setup(`${base}/${id}`, {
+  const { requests, updates } = setup(`${base}/view/${id}`, {
     routing: '{"models":"fulfillment","writesPaused":["models"]}',
   });
   await changeUri(user);
@@ -189,7 +189,7 @@ it('blocks an edit request while Models writes are paused', async () => {
 
 it('holds a placement change when the selected cluster name becomes ambiguous', async () => {
   const user = userEvent.setup();
-  const { updates, setTargets } = setup(`${base}/${id}`);
+  const { updates, setTargets } = setup(`${base}/view/${id}`);
   await openAction(user, 'Edit');
   const wizard = within(await screen.findByRole('navigation', { name: 'Wizard steps' }));
   await user.click(wizard.getByRole('button', { name: 'Clusters' }));
@@ -210,7 +210,7 @@ it('holds a placement change when the selected cluster name becomes ambiguous', 
 
 it('blocks deletion across mixed catalogs without reading unrelated subscription IDs', async () => {
   const user = userEvent.setup();
-  const { deletions, requests } = setup(`${base}/${id}`);
+  const { deletions, requests } = setup(`${base}/view/${id}`);
   await openAction(user, 'Delete');
   const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
   expect(
@@ -241,7 +241,7 @@ it('rejects a direct public Delete before the RPC when Subscriptions still use t
 
 it('keeps a conflicting legacy served name and blocks a public update', async () => {
   const user = userEvent.setup();
-  const { updates } = setup(`${base}/${id}`, { servedName: 'legacy-name' });
+  const { updates } = setup(`${base}/view/${id}`, { servedName: 'legacy-name' });
   await changeUri(user);
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
