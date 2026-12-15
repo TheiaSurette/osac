@@ -10,7 +10,7 @@ export const PluginConfigProvider: React.FC<React.PropsWithChildren> = ({ childr
     error: configError,
     refetch,
   } = useQuery({
-    queryKey: ['ai-grid', 'console-config'],
+    queryKey: ['ai-grid', 'console-config', session.user?.username],
     queryFn: async () => {
       try {
         return await pluginConsoleService.getConfig();
@@ -20,6 +20,8 @@ export const PluginConfigProvider: React.FC<React.PropsWithChildren> = ({ childr
       }
     },
     retry: false,
+    enabled: !!session.user?.isProviderAdmin,
+    refetchInterval: 30_000,
   });
 
   return (

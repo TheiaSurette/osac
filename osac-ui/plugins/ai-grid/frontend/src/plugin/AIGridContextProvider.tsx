@@ -3,17 +3,58 @@ import { useMatch } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { BackendProvider } from '../api/connect/BackendProvider';
 import type { ConsoleSession } from '../context/useConsoleSession';
-import { ConsoleSessionContext } from '../context/useConsoleSession';
+import { ConsoleSessionContext, useConsoleSession } from '../context/useConsoleSession';
 import { BackgroundWritesProvider } from '../notifications/BackgroundWritesProvider';
 import { NotificationsProvider } from '../notifications/NotificationsProvider';
 import { NotificationWatcherProvider } from '../notifications/NotificationWatcherProvider';
 import { browserStorage } from '../utilities/signInAgain';
-import FulfillmentTransportProvider from './FulfillmentTransportProvider';
+import type { WriteSubject } from '../notifications/writeText';
+import { type ApiRouting, groupForWrite, parseApiRouting } from './apiRouting';
+import { PluginConfigProvider } from './PluginConfigProvider';
 import { PluginNotifications } from './PluginNotifications';
 import { PLUGIN_API_PREFIX, pluginConsoleService } from './pluginConsoleService';
 import { AI_GRID_PATH, pluginActionPath, storedPluginActionPath } from './pluginPaths';
 
 type State = Pick<ConsoleSession, 'user' | 'userLoaded' | 'userError'>;
+
+const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid: boolean }>) => {
+  const { user, config, configError } = useConsoleSession();
+  const owner = user?.isProviderAdmin ? user.username : undefined;
+  const routing = useRef<ApiRouting>(undefined);
+  useEffect(() => {
+    routing.current = undefined;
+    if (!config || configError) return;
+    try {
+      routing.current = parseApiRouting(config.apiRouting);
+    } catch {
+      // ConfiguredRoutes displays the validation error and prevents API writes.
+    }
+  }, [config, configError]);
+  const recoveryPolicy = useMemo(
+    () => ({
+      canReplayCreate: (subject: WriteSubject) => {
+        const group = groupForWrite[subject];
+        return routing.current?.[group] === 'provider' && !routing.current.writesPaused.includes(group);
+      },
+    }),
+    [],
+  );
+  return (
+    <NotificationsProvider
+      storage={browserStorage}
+      owner={owner}
+      actionPath={pluginActionPath}
+      storedActionPath={storedPluginActionPath}
+    >
+      <NotificationWatcherProvider>
+        <BackgroundWritesProvider storage={browserStorage} owner={owner} recoveryPolicy={recoveryPolicy}>
+          {owner && <PluginNotifications showTrigger={inAIGrid} />}
+          {children}
+        </BackgroundWritesProvider>
+      </NotificationWatcherProvider>
+    </NotificationsProvider>
+  );
+};
 
 const AIGridContextProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [{ user, userLoaded, userError }, setState] = useState<State>({ userLoaded: false });
@@ -57,8 +98,6 @@ const AIGridContextProvider: React.FC<React.PropsWithChildren> = ({ children }) 
     () => ({ user, userLoaded, userError, checkSession: loadUser }),
     [user, userLoaded, userError, loadUser],
   );
-  const owner = user?.isProviderAdmin ? user.username : undefined;
-
   // OSAC remounts the route on navigation. Keep the query cache and writes above its routes.
   return (
     <ConsoleSessionContext.Provider value={session}>
@@ -67,19 +106,9 @@ const AIGridContextProvider: React.FC<React.PropsWithChildren> = ({ children }) 
         baseUrl={`${window.location.origin}${PLUGIN_API_PREFIX}`}
         queryClient={queryClient}
       >
-        <NotificationsProvider
-          storage={browserStorage}
-          owner={owner}
-          actionPath={pluginActionPath}
-          storedActionPath={storedPluginActionPath}
-        >
-          <NotificationWatcherProvider>
-            <BackgroundWritesProvider storage={browserStorage} owner={owner}>
-              {owner && <PluginNotifications showTrigger={inAIGrid} />}
-              <FulfillmentTransportProvider checkSession={loadUser}>{children}</FulfillmentTransportProvider>
-            </BackgroundWritesProvider>
-          </NotificationWatcherProvider>
-        </NotificationsProvider>
+        <PluginConfigProvider>
+          <PluginWrites inAIGrid={inAIGrid}>{children}</PluginWrites>
+        </PluginConfigProvider>
       </BackendProvider>
     </ConsoleSessionContext.Provider>
   );

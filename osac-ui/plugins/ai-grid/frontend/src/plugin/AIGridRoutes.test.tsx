@@ -2,8 +2,9 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type InitialEntry, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { focusManager } from '@tanstack/react-query';
 
-import { notificationsKey } from '../notifications/storageKeys';
+import { notificationsKey, watchesKey } from '../notifications/storageKeys';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { useNotifications } from '../notifications/useNotifications';
 import AIGridContextProvider from './AIGridContextProvider';
@@ -14,21 +15,26 @@ const modelsRpc = '/api/fulfillment/osac.public.v1.Models';
 
 const consolePrefix = '/api/plugin/ai-grid-provider-console';
 const userPath = `${consolePrefix}/api/v1/user`;
+const configPath = `${consolePrefix}/api/v1/config`;
+const fulfillmentRouting = '{"models":"fulfillment"}';
+let apiRouting: string | undefined;
 
 const setup = (
   path: InitialEntry,
   isProviderAdmin: boolean,
-  reply: (path: string) => Response,
+  reply: (path: string, init?: RequestInit) => Response | Promise<Response>,
   children?: React.ReactNode,
+  observeConfig = false,
 ) => {
   const requests: string[] = [];
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const requestPath = new URL(url, window.location.origin).pathname;
     if (requestPath === userPath) {
       return Response.json({ data: { username: 'tester', groups: [], isProviderAdmin } });
     }
+    if (requestPath === configPath && !observeConfig) return Response.json({ data: { fakeBackend: true, apiRouting } });
     requests.push(requestPath);
-    return reply(requestPath);
+    return reply(requestPath, init);
   });
   render(
     <MemoryRouter initialEntries={['/clusters', path]} initialIndex={1}>
@@ -66,12 +72,13 @@ const unexpectedRequest = (path: string): never => {
 };
 
 beforeEach(() => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', '1');
+  apiRouting = undefined;
 });
 
 afterEach(() => {
   cleanup();
-  sessionStorage.removeItem(notificationsKey('tester'));
+  window.sessionStorage.clear();
+  focusManager.setFocused(undefined);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -80,6 +87,7 @@ it.each([
   ['MODEL_PHASE_FAILED', 3, 'Failed'],
   ['MODEL_PHASE_PARTIALLY_AVAILABLE', 4, 'Partially ready'],
 ])('renders %s on the Fulfillment list and detail pages', async (jsonPhase, wireNumber, label) => {
+  apiRouting = fulfillmentRouting;
   const model = {
     id: 'draft-model',
     spec: { model: { uri: 'hf://example/model' }, baseRefs: ['default'] },
@@ -109,7 +117,6 @@ it.each([
 
 it('uses the existing AI Grid Models API by default', async () => {
   const listPath = `${consolePrefix}/ai_grid.v1.Models/List`;
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   const requests = setup(modelsUrl, true, (path) => {
     if (path === listPath) return Response.json({ items: [{ id: 'fake-model' }] });
     if (path === `${consolePrefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
@@ -122,7 +129,144 @@ it('uses the existing AI Grid Models API by default', async () => {
   expect(requests).not.toContain(`${modelsRpc}/List`);
 });
 
+it('selects Models at runtime without a build-time setting', async () => {
+  const requests = setup(
+    modelsUrl,
+    true,
+    (path) => {
+      if (path === configPath) return Response.json({ data: { apiRouting: '{"models":"fulfillment"}' } });
+      if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'runtime-model' }] });
+      return unexpectedRequest(path);
+    },
+    undefined,
+    true,
+  );
+
+  expect(await screen.findByRole('link', { name: 'runtime-model' })).toBeVisible();
+  expect(requests).toEqual([`${consolePrefix}/api/v1/config`, `${modelsRpc}/List`]);
+});
+
+it.each(['{"models":"other"}', '{"clusters":"fulfillment"}', '{"perses":"fulfillment"}'])(
+  'rejects unusable API routing %s before a model request',
+  async (routing) => {
+    apiRouting = routing;
+    const requests = setup(modelsUrl, true, unexpectedRequest);
+    expect(await screen.findByRole('heading', { name: 'Unable to load AI grid API configuration' })).toBeVisible();
+    expect(requests).toEqual([]);
+  },
+);
+
+it('reconciles a provider operation and rolls back a paused Models switch before a single versioned write', async () => {
+  const provider = `${consolePrefix}/ai_grid.v1.Models`;
+  let routing = { models: 'fulfillment', writesPaused: ['models'] };
+  const writes: string[] = [];
+  let exists = true;
+  window.sessionStorage.setItem(
+    watchesKey('tester'),
+    JSON.stringify([
+      {
+        key: 'legacy-write',
+        subject: 'model',
+        op: 'create',
+        id: 'pending-model',
+        name: 'Pending model',
+        stage: 'sent',
+        since: Date.now(),
+      },
+    ]),
+  );
+  const providerModel = { id: 'widget', metadata: { name: 'widget', version: 17 } };
+  const requests = setup(
+    modelsUrl,
+    true,
+    async (path, init) => {
+      if (path === configPath) return Response.json({ data: { apiRouting: JSON.stringify(routing) } });
+      if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'fulfillment-only' }] });
+      if (path === `${provider}/Get`) return Response.json({ object: providerModel });
+      if (path === `${provider}/List`) return Response.json({ items: exists ? [providerModel] : [] });
+      if (path === `${provider}/Delete`) {
+        writes.push(await new Response(init?.body).text());
+        exists = false;
+        return Response.json({});
+      }
+      if (path === `${consolePrefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
+      if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [] });
+      return unexpectedRequest(path);
+    },
+    undefined,
+    true,
+  );
+
+  expect(await screen.findByRole('link', { name: 'fulfillment-only' })).toBeVisible();
+  expect(screen.getByText('Writes are paused for models')).toBeVisible();
+  expect(await screen.findByText('Model Pending model saved to Git')).toBeVisible();
+  expect(requests).toContain(`${provider}/Get`);
+  expect(requests).not.toContain(`${modelsRpc}/Get`);
+  expect(writes).toEqual([]);
+
+  routing = { models: 'provider', writesPaused: [] };
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await userEvent.click(await screen.findByRole('link', { name: 'widget' }));
+  expect(screen.queryByRole('link', { name: 'fulfillment-only' })).toBeNull();
+  await userEvent.click(await screen.findByTestId('model-actions'));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByTestId('delete-deployment-modal');
+  await userEvent.type(within(dialog).getByTestId('delete-modal-input'), 'widget');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByText('Model widget deleted from Git')).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes.map((body) => JSON.parse(body))).toEqual([{ id: 'widget', resourceVersion: 17 }]);
+  expect(requests).not.toContain(`${modelsRpc}/Delete`);
+});
+
+it('keeps writes blocked after an operator cannot verify a pending outcome at its origin', async () => {
+  const provider = `${consolePrefix}/ai_grid.v1.Models`;
+  let deny = true;
+  window.sessionStorage.setItem(
+    watchesKey('tester'),
+    JSON.stringify([
+      {
+        key: 'uncertain-write',
+        subject: 'model',
+        op: 'create',
+        id: 'previous-model',
+        name: 'Previous model',
+        stage: 'readback',
+        since: 0,
+      },
+    ]),
+  );
+  const requests = setup(modelsUrl, true, (path) => {
+    if (path === `${provider}/Get` && deny) {
+      return Response.json({ code: 'permission_denied', message: 'Outcome visibility denied' }, { status: 403 });
+    }
+    if (path === `${provider}/List`) {
+      return Response.json({ items: [{ id: 'widget', metadata: { name: 'widget', version: 17 } }] });
+    }
+    if (path === `${provider}/Get`) {
+      return Response.json({ object: { id: 'widget', metadata: { name: 'widget', version: 17 } } });
+    }
+    if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [] });
+    return modelReply('widget')(path);
+  });
+  await waitFor(() => {
+    expect(window.sessionStorage.getItem(watchesKey('tester'))).toContain('"unconfirmed":true');
+  });
+  deny = false;
+  await userEvent.click(await screen.findByRole('link', { name: 'widget' }));
+  await userEvent.click(await screen.findByTestId('model-actions'));
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByTestId('delete-deployment-modal');
+  await userEvent.type(within(dialog).getByTestId('delete-modal-input'), 'widget');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByText('An earlier operation must be reconciled before writing to models.')).toBeVisible();
+  expect(requests).not.toContain(`${provider}/Delete`);
+  expect(requests).not.toContain(`${modelsRpc}/Get`);
+});
+
 it('shows Fulfillment permission denial without falling back to AI Grid Models', async () => {
+  apiRouting = fulfillmentRouting;
   const requests = setup(modelsUrl, true, (path) => {
     if (path === `${modelsRpc}/List`) {
       return Response.json({ code: 'permission_denied', message: 'Cloud Provider Admin required' }, { status: 403 });
@@ -135,6 +279,7 @@ it('shows Fulfillment permission denial without falling back to AI Grid Models',
 });
 
 it('shows Fulfillment detail denial without falling back to AI Grid Models', async () => {
+  apiRouting = fulfillmentRouting;
   const requests = setup(modelsUrl, true, (path) => {
     if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'draft-model' }] });
     if (path === `${modelsRpc}/Get`) {
@@ -158,6 +303,7 @@ it('denies a tenant user before any Models request', async () => {
 it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUrl}/edit/draft-model`])(
   'shows not found at %s without redirecting or making a Models request',
   async (path) => {
+    apiRouting = fulfillmentRouting;
     const requests = setup(path, true, unexpectedRequest);
 
     expect(await screen.findByText('Page not found')).toBeVisible();
@@ -179,7 +325,6 @@ const modelReply = (id: string) => (path: string) => {
 };
 
 it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', async (id) => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   const path = `${modelsUrl}/view/${id}`;
   setup(path, true, modelReply(id));
 
@@ -188,7 +333,6 @@ it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', asyn
 });
 
 it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', async (id) => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   const path = `${modelsUrl}/edit/${id}`;
   setup(path, true, modelReply(id));
 
@@ -198,7 +342,6 @@ it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', asyn
 });
 
 it('opens the creation wizard at the canonical deploy path', async () => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   setup(`${modelsUrl}/deploy`, true, modelReply('deploy'));
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Deploy model' })).toBeVisible();
@@ -294,7 +437,6 @@ const SaveDeployModel = () => {
 };
 
 it('links a write notification for the model named deploy to its details', async () => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   setup('/extensions/ai-grid/clusters', true, modelReply('deploy'), <SaveDeployModel />);
   await screen.findByRole('heading', { level: 1, name: 'Grid clusters' });
   await userEvent.click(screen.getByRole('button', { name: 'Save deploy model' }));
@@ -309,7 +451,6 @@ it.each([
   ['/extensions/ai-grid/models/widget', 'View model', 'widget'],
   ['/extensions/ai-grid/models/view/widget', 'Open model', 'widget'],
 ])('opens the stored history action %s after reload', async (to, title, id) => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   sessionStorage.setItem(
     notificationsKey('tester'),
     JSON.stringify([
@@ -421,7 +562,6 @@ it.each(['list', 'details'])('returns to the plugin list after deletion from %s'
 });
 
 it('opens a model’s referencing subscription and shows the customer as plain text', async () => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   const user = userEvent.setup();
   setup(`${modelsUrl}/view/granite`, true, (path) =>
     path.includes('Subscriptions/') || path.includes('Tenants/')

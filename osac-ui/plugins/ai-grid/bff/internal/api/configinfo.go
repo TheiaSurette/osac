@@ -20,7 +20,8 @@ type ConsoleConfig struct {
 	// reads, whose dashboard-*-admin objects are the Monitoring tabs (always set when enabled).
 	Monitoring MonitoringConfig `json:"monitoring"`
 	// Models holds the Deploy model wizard's settings.
-	Models ModelsConfig `json:"models"`
+	Models     ModelsConfig `json:"models"`
+	APIRouting string       `json:"apiRouting,omitempty"`
 }
 
 // MonitoringConfig is the Monitoring page's part of ConsoleConfig.
@@ -37,6 +38,7 @@ type ModelsConfig struct {
 
 // getConfig answers GET /api/v1/config.
 func (a *App) getConfig(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeData(w, http.StatusOK, ConsoleConfig{
 		GridEndpoint:       a.cfg.GridEndpoint,
 		MapTileURL:         a.cfg.MapTileURL,
@@ -46,5 +48,6 @@ func (a *App) getConfig(w http.ResponseWriter, _ *http.Request) {
 		FakeBackend:        a.cfg.FakeBackend,
 		Monitoring:         MonitoringConfig{Enabled: a.perses != nil, PersesProject: a.cfg.PersesProject},
 		Models:             ModelsConfig{Hardware: a.cfg.ModelHardware},
+		APIRouting:         a.cfg.APIRouting,
 	})
 }

@@ -47,11 +47,31 @@ for `PLUGINS_CONFIG`. For local registration, use
 Perses dashboards require the OSAC host to provide a style nonce and allow fonts
 from the remote origin in its content security policy.
 
-## Public Fulfillment Models in development
+## Select API sources at runtime
 
-Set `VITE_AI_GRID_FULFILLMENT_MODELS=1` when running the plugin development server
-in OSAC. The read-only Models list and details call the same-origin
-`/api/fulfillment` Connect proxy using the signed-in OSAC session.
+`console.plugin.apiRouting` in the chart sets the BFF's `AI_GRID_API_ROUTING`
+JSON environment variable. It is served through the plugin's existing
+`/api/v1/config` endpoint. Deploy the updated BFF configuration and reload the
+plugin to apply it immediately. The plugin also checks while open and on
+returning to the tab.
+
+Tenants, Models, Subscriptions and Clusters default to `provider`. In a Vite
+development build, set `models: fulfillment` to exercise the read-only Models
+list and details through the OSAC `/api/fulfillment` proxy. The plugin reports
+invalid or unavailable sources and prevents affected API requests. Perses uses
+its own configuration and relay.
+
+For a controlled switch or rollback, set `writesPaused: [models]` (or the
+affected group) before changing sources. Verify the pause in open operator
+sessions. Check outstanding notifications and reconcile uncertain operations
+at their recorded origin. A pre-migration watch belongs to the provider. If an
+operation remains unconfirmed, keep the group paused and verify its outcome at
+the original service before continuing. Compare resource identity, visibility
+and versions at the destination, switch the configured source with writes
+still paused, and reload. Verify the destination's reads before removing the
+pause and confirming a single write against a freshly read version. Fulfillment
+Models is currently read-only, so the controlled write is available after
+rolling back to the provider. The pause applies to AI Grid plugin traffic.
 
 From `frontend/`, run `pnpm run generate:fulfillment` to regenerate the public
 Models, Subscriptions and Tenants bindings at `.fulfillment-api-version`.

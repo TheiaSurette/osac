@@ -87,7 +87,22 @@
             "oidcIssuerUrl": { "type": "string" },
             "oidcClientId": { "type": "string" },
             "caBundleConfigMapName": { "type": "string" },
-            "caBundleKey": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
+            "caBundleKey": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+            "apiRouting": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "tenants": { "enum": ["provider", "fulfillment"] },
+                "models": { "enum": ["provider", "fulfillment"] },
+                "subscriptions": { "enum": ["provider", "fulfillment"] },
+                "clusters": { "enum": ["provider", "fulfillment"] },
+                "writesPaused": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": { "enum": ["tenants", "models", "subscriptions", "clusters"] }
+                }
+              }
+            }
           },
           "allOf": [
             {

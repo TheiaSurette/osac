@@ -23,11 +23,13 @@ import type { NotificationLink } from './useNotifications';
 import type { WriteFields } from './writeFields';
 
 export type WriteSubject = 'model' | 'subscription' | 'cluster';
+export type WriteOrigin = 'provider' | 'fulfillment';
 /** `add` and `remove` put a cluster into AI grid and take it out; the others are Git writes. */
 export type WriteOp = 'create' | 'update' | 'delete' | 'add' | 'remove';
 
 /** A write the notification center follows: what it changes and the name the pages show. */
 export type WriteTarget = {
+  origin?: WriteOrigin;
   subject: WriteSubject;
   op: WriteOp;
   id: string;

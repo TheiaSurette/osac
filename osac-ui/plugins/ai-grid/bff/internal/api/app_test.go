@@ -325,10 +325,15 @@ func TestConfigEndpoint(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.GridEndpoint = "https://grid.example.com"
+	cfg.APIRouting = `{"models":"provider","writesPaused":["models"]}`
 	var out ConsoleConfig
-	decodeData(t, serve(newTestApp(t, cfg, nil), asUser(http.MethodGet, "/api/v1/config")), &out)
-	if out.GridEndpoint != cfg.GridEndpoint || out.Version != Version {
+	rec := serve(newTestApp(t, cfg, nil), asUser(http.MethodGet, "/api/v1/config"))
+	decodeData(t, rec, &out)
+	if out.GridEndpoint != cfg.GridEndpoint || out.Version != Version || out.APIRouting != cfg.APIRouting {
 		t.Fatalf("config = %+v", out)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
 	// Without MODEL_HARDWARE, the wizard gets the built-in hardware list.
 	if !reflect.DeepEqual(out.Models.Hardware, config.DefaultModelHardware()) {

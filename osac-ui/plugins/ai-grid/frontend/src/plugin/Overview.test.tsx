@@ -41,7 +41,7 @@ const History = () => {
   );
 };
 
-const setup = (initialPath: string, listModels = () => Response.json({ items: [model] })) => {
+const setup = (initialPath: string, listModels = () => Response.json({ items: [model] }), apiRouting?: string) => {
   vi.stubGlobal('fetch', async (url: string, request?: RequestInit) => {
     const { pathname, searchParams } = new URL(url, window.location.origin);
     const prefix = '/api/plugin/ai-grid-provider-console';
@@ -49,7 +49,7 @@ const setup = (initialPath: string, listModels = () => Response.json({ items: [m
       case `${prefix}/api/v1/user`:
         return Response.json({ data: { username: 'tester', groups: [], isProviderAdmin: true } });
       case `${prefix}/api/v1/config`:
-        return Response.json({ data: { fakeBackend: true } });
+        return Response.json({ data: { fakeBackend: true, apiRouting } });
       case `${prefix}/ai_grid.v1.Clusters/List`:
         return Response.json({ items: clusters });
       case `${prefix}/ai_grid.v1.Models/List`:
@@ -148,9 +148,8 @@ it('shows an empty model catalog and allows switching back to cluster pins', asy
 });
 
 it('keeps Overview on cluster inventory while the Fulfillment Models experiment is enabled', async () => {
-  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', '1');
   const listModels = vi.fn(() => Response.json({ items: [model] }));
-  setup(selection, listModels);
+  setup(selection, listModels, '{"models":"fulfillment"}');
 
   expect(await screen.findByRole('button', { name: 'Map pin site-b' })).toBeVisible();
   expect(screen.queryByRole('group', { name: 'Show' })).not.toBeInTheDocument();
