@@ -50,8 +50,8 @@ from the remote origin in its content security policy.
 ## Select API sources at runtime
 
 `console.plugin.apiRouting` in the chart sets the BFF's `AI_GRID_API_ROUTING`
-JSON environment variable. It is served through the plugin's existing
-`/api/v1/config` endpoint. Deploy the updated BFF configuration and reload the
+JSON environment variable. It is served through the provider-admin-only
+`/api/v1/provider-config` endpoint. Deploy the updated BFF configuration and reload the
 plugin to apply it immediately. The plugin also checks while open and on
 returning to the tab.
 
@@ -71,7 +71,8 @@ IDs. The selector and Monitoring keep provider organization IDs for subscription
 writes and dashboard filters. The console never matches names or domains to infer
 a mapping. Subscription customer links require an authorized public Get for the
 mapped tenant. Production remains on provider Tenants until deployment checks
-verify access, identity mapping, and subscriber inference.
+verify access, identity mapping, and subscriber inference. See the
+[tenant migration verification runbook](tools/tenant-migration/README.md).
 
 In a development plugin, set `subscriptions: fulfillment` to read subscription
 lists, details, and model references from public Fulfillment. Create, edit, and

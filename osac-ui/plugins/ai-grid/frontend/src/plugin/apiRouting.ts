@@ -1,5 +1,5 @@
 import { Code, ConnectError, type Interceptor } from '@connectrpc/connect';
-import type { WriteSubject } from '../notifications/writeText';
+import { unconfirmedWriteBlock, type WriteSubject } from '../notifications/writeText';
 import { z } from '../validation/zod';
 
 const service = z.enum(['provider', 'fulfillment']).default('provider');
@@ -19,11 +19,6 @@ type Service = ApiRouting[Group];
 export const groupForWrite = { model: 'models', subscription: 'subscriptions', cluster: 'clusters' } as const;
 export const writesArePaused = (routing: ApiRouting, group: Group) =>
   routing.writesPaused.includes(group) || (group === 'subscriptions' && routing.models !== routing.subscriptions);
-const writeSubject: Readonly<Partial<Record<Group, WriteSubject>>> = {
-  models: 'model',
-  subscriptions: 'subscription',
-  clusters: 'cluster',
-};
 
 const rpcGroup: Readonly<Record<string, Group | undefined>> = {
   Tenants: 'tenants',
@@ -43,12 +38,9 @@ export const guardApiRouting =
       }
       const read = request.method.name.startsWith('Get') || request.method.name.startsWith('List');
       if (!read) {
-        const subject = writeSubject[group];
-        if (subject && hasUnconfirmedWrite?.(subject)) {
-          throw new ConnectError(
-            `An earlier operation must be reconciled before writing to ${group}.`,
-            Code.FailedPrecondition,
-          );
+        // Model and subscription writes check before starting their own pending record in submitWrite.
+        if (group === 'clusters' && hasUnconfirmedWrite?.('cluster')) {
+          throw new ConnectError(unconfirmedWriteBlock('cluster'), Code.FailedPrecondition);
         }
         if (writesArePaused(routing, group) || service === 'fulfillment') {
           throw new ConnectError(`Writes to ${group} are paused.`, Code.FailedPrecondition);
@@ -79,7 +71,7 @@ export const parseApiRouting = (config: string | undefined): ApiRouting => {
   if (tenants === 'fulfillment') {
     const organizationIds = Object.values(tenantOrganizationIds);
     if (!organizationIds.length || new Set(organizationIds).size !== organizationIds.length) {
-      throw new Error('Configure a one-to-one OSAC tenant and organization mapping for the tenant fixture.');
+      throw new Error('Configure a one-to-one mapping between OSAC tenant IDs and AI grid organization IDs.');
     }
   }
   return result.data;

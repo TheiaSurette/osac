@@ -15,10 +15,11 @@ import { useConsoleSession } from '../context/useConsoleSession';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
-import { type ApiRouting, guardApiRouting, parseApiRouting } from './apiRouting';
+import { type ApiRouting, guardApiRouting } from './apiRouting';
 import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { pluginModelPaths, pluginModelRoutes, pluginSectionPath, pluginSections } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
+import { usePluginRouting } from './pluginRoutingContext';
 
 const OVERVIEW_PATH = pluginSectionPath('overview');
 const clusterPages = { listPath: pluginSectionPath('clusters'), title: 'Grid clusters', showSkeleton: true };
@@ -123,20 +124,10 @@ const RouteTransports = ({ children, routing }: PropsWithChildren<{ routing: Api
 };
 
 const ConfiguredRoutes = () => {
-  const { config, configError, reloadConfig } = useConsoleSession();
+  const { configError, reloadConfig } = useConsoleSession();
   const { pathname } = useLocation();
-  const result = useMemo(() => {
-    try {
-      return { routing: parseApiRouting(config?.apiRouting) };
-    } catch (error) {
-      return { error };
-    }
-  }, [config?.apiRouting]);
-  if (!config && !configError) return <PageLoading label="Loading AI grid configuration" />;
-
-  const { routing } = result;
-  if (configError || !routing) {
-    const error = configError ?? result.error;
+  const routing = usePluginRouting();
+  if (configError) {
     return (
       <PageSection>
         <ErrorState
@@ -144,11 +135,12 @@ const ConfiguredRoutes = () => {
           headingLevel="h1"
           onRetry={() => void reloadConfig?.()}
         >
-          {error instanceof Error ? error.message : 'Check the AI grid API configuration.'}
+          {configError.message}
         </ErrorState>
       </PageSection>
     );
   }
+  if (!routing) return <PageLoading label="Loading AI grid configuration" />;
   const fulfillmentModelsEnabled = routing.models === 'fulfillment';
 
   return (
