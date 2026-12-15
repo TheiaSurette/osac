@@ -15,7 +15,7 @@ const fixtureModel = {
   id,
   metadata: { name: id, version: 7, annotations: { 'openshift.io/display-name': name, 'fixture/keep': 'retained' } },
   spec: {
-    model: { uri: 'hf://fixture/original', name: 'legacy-name' },
+    model: { uri: 'hf://fixture/original', name: id },
     runtime: 'vllm',
     main: { image: 'registry.example/runtime:v1', requests: { cpu: '2', memory: '4Gi' } },
     scaling: { keda: true, minReplicas: 2, maxReplicas: 5, triggers: [{ type: 'prometheus' }] },
@@ -27,6 +27,7 @@ const fixtureModel = {
 };
 
 type Fixture = {
+  servedName?: string;
   update?: (input: object) => Response;
   remove?: (input: { id: string; resourceVersion: number }) => Response;
   subscriptions?: {
@@ -43,6 +44,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
   const deletions: { id: string; resourceVersion: number }[] = [];
   const referenceFilters: string[] = [];
   let model = structuredClone(fixtureModel);
+  model.spec.model.name = fixture.servedName ?? id;
   let deleted = false;
   let targets = ['public-target', 'other-target'];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -160,7 +162,7 @@ it('updates the public model with the locked version and preserves fields outsid
       object: {
         id,
         metadata: { name: id, version: 9 },
-        spec: { model: { uri: 'hf://fixture/revised', name: 'legacy-name' } },
+        spec: { model: { uri: 'hf://fixture/revised', name: id } },
       },
       updateMask: 'spec.model',
       lock: true,
@@ -288,4 +290,14 @@ it('reports a public deletion refusal without sending the mutation to provider',
   expect(await within(dialog).findByText('Deleting this model is denied')).toBeVisible();
   expect(deletions).toEqual([{ id, resourceVersion: 7 }]);
   expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
+});
+
+it('keeps a conflicting legacy served name and blocks a public update', async () => {
+  const user = userEvent.setup();
+  const { updates } = setup(`${base}/view/${id}`, { servedName: 'legacy-name' });
+  await changeUri(user);
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+  expect(await screen.findByText(/Fulfillment requires the serving name to match the resource name/)).toBeVisible();
+  expect(updates).toEqual([]);
 });

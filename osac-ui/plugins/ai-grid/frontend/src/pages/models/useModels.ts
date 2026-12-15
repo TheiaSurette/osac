@@ -35,7 +35,7 @@ import type { SubscriptionsListResponse } from '../../gen/ai_grid/v1/subscriptio
 import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters';
 import type { ModelDraft } from './modelDraft';
 import { createRequestOf, updateRequestOf, type ModelInput } from './modelRequests';
-import { changingOf, titleOf, toModelView, type ModelView } from './modelView';
+import { changingOf, olderServedNameOf, titleOf, toModelView, type ModelView } from './modelView';
 import { useSharedCatalogSource, useSubscriptionReadTransport } from '../subscriptions/subscriptionReadTransport';
 import { useFulfillmentSubscriptionList } from '../subscriptions/useFulfillmentSubscriptionReads';
 import { useModelReadTransport, useModelWriteTransport } from './modelReadTransport';
@@ -218,10 +218,16 @@ export const useModelWrites = (): ModelWrites => {
         if (fulfillment) {
           return call(async () => {
             requireModelVersion(model);
+            const legacyName = olderServedNameOf(model);
+            if (legacyName) {
+              throw new ConnectError(
+                `This model serves as ${legacyName}. Fulfillment requires the serving name to match the resource name ${model.id} before it can be edited.`,
+                Code.FailedPrecondition,
+              );
+            }
             const { object } = request;
             const { spec } = object;
-            // Fulfillment replaces spec.model as a whole. Keep the last served name in the request
-            // when a user changes only the URI. The service decides when to normalize it to the ID.
+            // Fulfillment replaces spec.model as a whole, including an explicitly set serving name.
             const publicRequest = spec.model
               ? {
                   ...request,
