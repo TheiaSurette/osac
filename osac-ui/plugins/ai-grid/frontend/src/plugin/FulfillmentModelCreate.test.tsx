@@ -97,8 +97,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const toDeployment = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.type(await screen.findByRole('textbox', { name: /Model URI/ }), 'hf://fixture/model');
+const toDeployment = async (user: ReturnType<typeof userEvent.setup>, uri = 'hf://fixture/model') => {
+  await user.type(await screen.findByRole('textbox', { name: /Model URI/ }), uri);
   await user.click(screen.getByRole('button', { name: 'Next' }));
   const name = await screen.findByRole('textbox', { name: 'Model name' });
   await user.clear(name);
@@ -147,6 +147,33 @@ it('creates from the shared wizard and refreshes the public catalog', async () =
   const create = requests.indexOf(`${modelsRpc}/Create`);
   expect(requests.slice(create + 1)).toContain(`${modelsRpc}/List`);
   expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
+});
+
+it('deploys a public model from HTTPS with zero fixed replicas', async () => {
+  const user = userEvent.setup();
+  const { writes } = setup(`${base}/deploy`);
+  const uri = 'https://models.example/model';
+  await toDeployment(user, uri);
+  const replicas = screen.getByRole('spinbutton', { name: 'Replicas' });
+  await user.clear(replicas);
+  await user.type(replicas, '0');
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  await selectTarget(user);
+  await user.click(screen.getByRole('button', { name: 'Deploy' }));
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({
+    object: {
+      spec: {
+        model: { uri },
+        replicas: 0,
+        placement: {
+          labelSelector: { matchExpressions: [{ key: 'name', operator: 'In', values: ['public-target'] }] },
+        },
+      },
+    },
+  });
+  expect(writes[0]).not.toHaveProperty('object.spec.scaling');
 });
 
 it('validates KEDA triggers and sends scaling without a replica count', async () => {
