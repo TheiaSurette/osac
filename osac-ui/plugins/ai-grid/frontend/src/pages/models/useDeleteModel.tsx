@@ -94,12 +94,16 @@ export const useDeleteModel = ({
       // Nothing to type while subscriptions use the model: Delete can't go ahead until they don't.
       hideTypedName={!!disabledReason}
     >
-      <Stack hasGutter>
-        <p>
-          The <strong>{titleOf(selected)}</strong> model will be removed from every cluster it is deployed to.
-        </p>
-        {!mixedCatalogs && <ReferencingSubscriptions modelId={selected.id} onInUse={setInUse} />}
-      </Stack>
+      {mixedCatalogs ? (
+        <p>{mixedModelDeletionReason}</p>
+      ) : (
+        <Stack hasGutter>
+          <p>
+            The <strong>{titleOf(selected)}</strong> model will be removed from every cluster it is deployed to.
+          </p>
+          <ReferencingSubscriptions modelId={selected.id} onInUse={setInUse} />
+        </Stack>
+      )}
     </DeleteModal>
   );
 
