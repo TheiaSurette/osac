@@ -94,9 +94,13 @@ available when Models and Subscriptions use the same API source.
 
 Create, edit, and delete are available in development when Tenants, Models,
 and Subscriptions all use Fulfillment, subscription writes are unpaused, and
-the subscription's customer has a verified tenant mapping. Writes are checked
-against the public API after saving. Production subscription traffic stays on
-the provider pending authorization, policy and workflow verification.
+the subscription's customer has a verified tenant mapping. A watch reads the
+subscription at the source that accepted the write, even after rollback.
+Readiness depends on the subscription, its authorization policies, and its
+model registrations. Deletion remains pending until the public API reports the
+subscription is gone. Models can be deleted only when both catalogs use the
+same API source. Production subscription traffic stays on the provider
+pending the [activation checks](tools/tenant-migration/README.md#verify-model-identity-and-subscription-delivery).
 
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator

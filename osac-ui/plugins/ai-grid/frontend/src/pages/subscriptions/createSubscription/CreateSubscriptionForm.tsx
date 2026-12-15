@@ -5,6 +5,7 @@
 // The console adds the Organization field: required on create, kept on edit. Telemetry is dropped.
 // It writes Subscriptions/Create and Update over Connect.
 import { useOrganizationDirectory, useVerifiedTenant } from '../../organizations/tenantDirectory';
+import { subscriptionDeploymentStatus } from '../../../notifications/fulfillmentSubscriptionWatch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -413,6 +414,7 @@ export const CreateSubscriptionForm: React.FC<Props> = ({
             lock: true,
           },
           shownName,
+          publicWrites && subscriptionInfo ? subscriptionDeploymentStatus(subscriptionInfo) : undefined,
         );
       } else {
         const id = nameDescData.k8sName.value;

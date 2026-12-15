@@ -281,20 +281,19 @@ it('keeps an unverified tenant name plain and blocks mutation', async () => {
   expect(messages.some(({ method }) => method.endsWith('/Update'))).toBe(false);
 });
 
-it('keeps an Internal after a public edit pending without sending a second mutation', async () => {
+it('reconciles an Internal after a public edit with one mutation and a public readback', async () => {
   const user = userEvent.setup();
   const messages = setup(`${list}/view/research`, { writeStatus: 500 });
   await openAction(user, 'Edit');
   await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
   await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
-  expect(await screen.findByRole('heading', { level: 1, name: 'research' })).toBeVisible();
-
-  await openAction(user, 'Edit');
-  await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
-  await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '43');
-  await user.click(screen.getByRole('button', { name: 'Save changes' }));
-  expect(await screen.findByText(/An earlier operation must be reconciled/)).toBeVisible();
+  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+  const updateIndex = messages.findIndex(({ method }) => method.endsWith('.Subscriptions/Update'));
+  expect(messages.slice(updateIndex + 1)).toContainEqual({
+    method: `${publicApi}.Subscriptions/Get`,
+    input: { id: 'research' },
+  });
   expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Update'))).toHaveLength(1);
 });
 
@@ -352,6 +351,6 @@ it('accepts a confirmed equivalent update when the backend retains the locked ve
   await user.type(await screen.findByRole('textbox', { name: 'Description' }), ' ');
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
-  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+  expect(await screen.findByText('No changes were needed for subscription research')).toBeVisible();
   expect(messages.filter(({ method }) => method === `${publicApi}.Subscriptions/Update`)).toHaveLength(1);
 });
