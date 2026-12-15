@@ -694,18 +694,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   const submitWrite = useCallback<BackgroundWritesValue['submitWrite']>(
     async ({ draft, ...target }, send, idOf) => {
       const origin = target.origin ?? 'provider';
-      if (
-        origin === 'fulfillment' &&
-        records.current.some(
-          (record) => record.subject === target.subject && (record.unconfirmed || record.origin === 'fulfillment'),
-        )
-      ) {
-        throw new ConnectError(
-          'An earlier model operation must be reconciled before deploying another model.',
-          Code.FailedPrecondition,
-        );
-      }
-      if (recoveryPolicy && hasUnconfirmedWrite(target.subject)) {
+      if ((recoveryPolicy || origin === 'fulfillment') && hasUnconfirmedWrite(target.subject)) {
         throw new ConnectError(unconfirmedWriteBlock(target.subject), Code.FailedPrecondition);
       }
       const sentAt = now();
