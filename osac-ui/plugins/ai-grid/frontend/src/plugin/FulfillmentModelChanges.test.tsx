@@ -1,7 +1,8 @@
 import { Code, createClient, createRouterTransport } from '@connectrpc/connect';
 import { Models } from '../gen-fulfillment/osac/public/v1/models_service_pb';
 import { guardApiRouting, parseApiRouting } from './apiRouting';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -41,6 +42,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
   let model = structuredClone(fixtureModel);
   model.spec.model.name = fixture.servedName ?? id;
   let targets = ['public-target', 'other-target'];
+  let routing = fixture.routing ?? '{"models":"fulfillment"}';
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(url, window.location.origin);
     requests.push(pathname);
@@ -48,9 +50,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
       case `${prefix}/api/v1/user`:
         return Response.json({ data: { username: 'admin-fixture', groups: [], isProviderAdmin: true } });
       case `${prefix}/api/v1/provider-config`:
-        return Response.json({
-          data: { apiRouting: fixture.routing ?? '{"models":"fulfillment"}' },
-        });
+        return Response.json({ data: { apiRouting: routing } });
       case `${prefix}/ai_grid.v1.Clusters/List`:
         return Response.json({ items: [{ id: 'public-target', status: { aiGridMember: true } }] });
       case `${modelsRpc}/List`:
@@ -95,6 +95,9 @@ const setup = (path: string, fixture: Fixture = {}) => {
     requests,
     updates,
     deletions,
+    setRouting: (next: string) => {
+      routing = next;
+    },
     setTargets: (next: string[]) => {
       targets = next;
     },
@@ -107,6 +110,7 @@ const setup = (path: string, fixture: Fixture = {}) => {
 afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
+  focusManager.setFocused(undefined);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -185,6 +189,34 @@ it('blocks an edit request while Models writes are paused', async () => {
   expect(await screen.findByText('Writes to models are paused.')).toBeVisible();
   expect(updates).toEqual([]);
   expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
+});
+
+it('does not send a model update if writes pause while its submission is being prepared', async () => {
+  const user = userEvent.setup();
+  const { requests, setRouting } = setup(`${base}/${id}`);
+  await changeUri(user);
+
+  let resolveDigest: (digest: ArrayBuffer) => void = () => undefined;
+  const pendingDigest = new Promise<ArrayBuffer>((resolve) => {
+    resolveDigest = resolve;
+  });
+  const digest = vi.spyOn(crypto.subtle, 'digest').mockReturnValueOnce(pendingDigest);
+  try {
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(digest).toHaveBeenCalled());
+
+    setRouting('{"models":"fulfillment","writesPaused":["models"]}');
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    expect(await screen.findByText('Writes are paused for models')).toBeVisible();
+  } finally {
+    await act(async () => {
+      resolveDigest(new ArrayBuffer(32));
+      await pendingDigest;
+    });
+    digest.mockRestore();
+  }
+  expect(requests).not.toContain(`${modelsRpc}/Update`);
 });
 
 it('holds a placement change when the selected cluster name becomes ambiguous', async () => {
