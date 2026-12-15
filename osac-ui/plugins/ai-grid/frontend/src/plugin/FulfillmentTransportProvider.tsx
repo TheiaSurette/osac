@@ -1,6 +1,6 @@
 import { useMemo, type PropsWithChildren } from 'react';
 import { createConsoleTransport } from '../api/connect/transport';
-import { ModelReadTransportContext } from '../pages/models/modelReadTransport';
+import { ModelReadTransportContext, ModelWriteTransportContext } from '../pages/models/modelReadTransport';
 import { type ApiRouting, guardApiRouting } from './apiRouting';
 import { FulfillmentTransportContext } from './fulfillmentTransport';
 
@@ -22,7 +22,9 @@ const FulfillmentTransportProvider = ({ children, checkSession, routing }: Props
   return (
     <FulfillmentTransportContext.Provider value={transport}>
       <ModelReadTransportContext.Provider value={routing.models === 'fulfillment' ? transport : undefined}>
-        {children}
+        <ModelWriteTransportContext.Provider value={routing.models === 'fulfillment' ? transport : undefined}>
+          {children}
+        </ModelWriteTransportContext.Provider>
       </ModelReadTransportContext.Provider>
     </FulfillmentTransportContext.Provider>
   );

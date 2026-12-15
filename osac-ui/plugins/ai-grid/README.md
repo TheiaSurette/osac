@@ -58,10 +58,18 @@ returning to the tab.
 Tenants, Models, Subscriptions and Clusters default to `provider`. In a Vite
 development build, set `models: fulfillment` to browse Models in the list,
 details, and subscription selectors through the OSAC `/api/fulfillment` proxy.
-Model writes are unavailable in that mode. The plugin pauses subscription
+Update and delete remain unavailable in that mode. The plugin pauses subscription
 writes while Models and Subscriptions use different API sources. The plugin
 reports invalid or unavailable sources and prevents affected API requests. Perses uses
 its own configuration and relay.
+
+The development Models switch also enables the deploy wizard. It reads eligible
+cluster names from public Models and uses the provider's Clusters API for site
+and hardware context. The wizard supports fixed replicas or KEDA scaling and
+sends the All rollout strategy. Production stays on the provider path until the
+merged MaaS service, placement explanations, hardware, and policy behavior are
+verified. Fulfillment writes with an uncertain outcome stay recorded at their
+source for reconciliation. The console never replays them against the provider.
 
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator
@@ -71,9 +79,9 @@ operation remains unconfirmed, keep the group paused and verify its outcome at
 the original service before continuing. Compare resource identity, visibility
 and versions at the destination, switch the configured source with writes
 still paused, and reload. Verify the destination's reads before removing the
-pause and confirming a single write against a freshly read version. Fulfillment
-Models is currently read-only, so the controlled write is available after
-rolling back to the provider. The pause applies to AI Grid plugin traffic.
+pause and confirming a single write against a freshly read version. Use only
+isolated test fixtures for Fulfillment creates. The pause applies to AI Grid
+plugin traffic.
 
 From `frontend/`, run `pnpm run generate:fulfillment` to regenerate the public
 Models, Subscriptions and Tenants bindings at `.fulfillment-api-version`.

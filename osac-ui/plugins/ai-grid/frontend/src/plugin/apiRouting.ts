@@ -41,7 +41,8 @@ export const guardApiRouting =
         if (group === 'clusters' && hasUnconfirmedWrite?.('cluster')) {
           throw new ConnectError(unconfirmedWriteBlock('cluster'), Code.FailedPrecondition);
         }
-        if (writesArePaused(routing, group) || service === 'fulfillment') {
+        const publicModelCreate = import.meta.env.DEV && group === 'models' && request.method.name === 'Create';
+        if (writesArePaused(routing, group) || (service === 'fulfillment' && !publicModelCreate)) {
           throw new ConnectError(`Writes to ${group} are paused.`, Code.FailedPrecondition);
         }
       }

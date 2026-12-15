@@ -91,7 +91,7 @@ it.each([
   expect(modelLink).toHaveAttribute('href', `${modelsUrl}/draft-model`);
   expect(screen.getByRole('cell', { name: `${label} for draft-model` })).toBeVisible();
   expect(screen.getByText('site-a')).toBeVisible();
-  expect(screen.queryByRole('link', { name: 'Deploy model' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Deploy model' })).toBeVisible();
   await userEvent.click(modelLink);
   expect(await screen.findByText('hf://example/model')).toBeVisible();
   expect(within(screen.getByTestId('model-phase')).getByText(label)).toBeVisible();
@@ -435,7 +435,7 @@ it('denies a tenant user before any Models request', async () => {
   expect(requests).toEqual([]);
 });
 
-it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUrl}/draft-model/edit`])(
+it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/draft-model/edit`])(
   'shows not found at %s without redirecting or making a Models request',
   async (path) => {
     const requests = setup(path, true, unexpectedRequest);

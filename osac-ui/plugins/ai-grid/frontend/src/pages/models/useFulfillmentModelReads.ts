@@ -3,6 +3,7 @@ import { callUnaryMethod, createConnectQueryKey, useQuery as useConnectQuery } f
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { get, list } from '../../gen-fulfillment/osac/public/v1/models_service-Models_connectquery';
 import type { ModelsGetResponse } from '../../gen-fulfillment/osac/public/v1/models_service_pb';
+import { FULFILLMENT_MODEL_CATALOG_KEY } from './modelReadTransport';
 import { useLoaded, useLoadOptions } from '../clusters/useClusters';
 import { changingOf, toModelView, type ModelView } from './modelView';
 
@@ -33,8 +34,7 @@ export const useFulfillmentModelList = (
 ) => {
   const query = useQuery({
     queryKey: [
-      'ai-grid',
-      'all-model-pages',
+      ...FULFILLMENT_MODEL_CATALOG_KEY,
       createConnectQueryKey({ schema: list, input: filter, transport, cardinality: 'finite' }),
     ],
     queryFn:

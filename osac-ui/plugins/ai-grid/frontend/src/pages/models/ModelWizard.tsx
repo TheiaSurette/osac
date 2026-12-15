@@ -39,6 +39,9 @@ import { ReadOnlyField } from '../../components/ReadOnlyField';
 import { useConsoleSession } from '../../context/useConsoleSession';
 import { useConfirmDiscard } from '../../hooks/useConfirmDiscard';
 import { fieldMessage, modelFieldsSchema, requireImageWithoutNvidia } from '../../validation';
+import { ModelScalingFields } from './fields/ModelScalingFields';
+import { modelScalingOf, type ModelScalingFieldsValue } from './fulfillmentModelCreate';
+import { useModelWriteTransport } from './modelReadTransport';
 import { RuntimeArgsField } from './fields/RuntimeArgsField';
 import { filterRuntimeArgsForContainer, runtimeArgsOf, type RuntimeArgsFieldData } from './fields/runtimeArgs';
 import {
@@ -205,6 +208,8 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   const { modelsPath } = useCatalogPages();
   const navigate = useNavigate();
   const editing = !!model;
+  const writeTransport = useModelWriteTransport();
+  const fulfillmentCreate = !!writeTransport && !editing;
   // A deploy the backend refused after the wizard had left reopens it (the toast's ?draft= link)
   // with exactly what was submitted, on Review, with the refusal as the form's error.
   const { draftOf } = useBackgroundWrites();
@@ -212,7 +217,9 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   const [draft] = useState(() => {
     const id = model ? null : searchParams.get('draft');
     const kept = id ? draftOf(id) : undefined;
-    return kept?.subject === 'model' && isModelDraft(kept.values)
+    return kept?.subject === 'model' &&
+      (kept.origin ?? 'provider') === (fulfillmentCreate ? 'fulfillment' : 'provider') &&
+      isModelDraft(kept.values)
       ? { values: kept.values, error: kept.error }
       : undefined;
   });
@@ -274,6 +281,14 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   });
   const [modelUri, setModelUri] = useState(start.modelUri);
   const [replicas, setReplicas] = useState(start.replicas);
+  const [runtime, setRuntime] = useState(draft?.values.runtime ?? '');
+  const [autoscale, setAutoscale] = useState(draft?.values.autoscale ?? false);
+  const [scalingFields, setScalingFields] = useState<ModelScalingFieldsValue>({
+    minReplicas: draft?.values.minReplicas ?? '1',
+    maxReplicas: draft?.values.maxReplicas ?? '3',
+    triggers: draft?.values.triggers ?? '',
+  });
+  const scaling = fulfillmentCreate && autoscale ? modelScalingOf(scalingFields) : undefined;
   // Presets an edit removes (spec.base_refs); none can be added.
   const [removePresets, setRemovePresets] = useState(false);
   const presets = model?.baseRefs.join(', ');
@@ -355,6 +370,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
     modelUri: modelUri.trim(),
     runtimeImage,
     replicas: Number(replicas),
+    ...(fulfillmentCreate ? { runtime: runtime.trim(), scaling } : {}),
     cpu,
     memory,
     accelerator,
@@ -443,6 +459,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
   const sourceValid =
     kept(modelUri, model?.modelUri) || modelFieldsSchema.pick({ modelUri: true }).safeParse({ modelUri }).success;
   // The source is checked above; an edit checks the fields it can change, each as Deploy does.
+  const runtimeValid = !/\s/.test(runtime.trim());
   const deploymentValid = editing
     ? modelFieldsSchema
         .pick({ displayName: true, description: true })
@@ -456,10 +473,16 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
         replicas === start.replicas ||
         (replicas !== '' && modelFieldsSchema.shape.replicas.safeParse(input.replicas).success))
     : hardware !== undefined &&
-      replicas !== '' &&
+      (fulfillmentCreate && autoscale
+        ? !!scaling
+        : replicas !== '' && modelFieldsSchema.shape.replicas.safeParse(input.replicas).success) &&
+      (!fulfillmentCreate || runtimeValid) &&
       (!accelerator || acceleratorsValid) &&
-      modelFieldsSchema.omit({ locations: true }).strip().superRefine(requireImageWithoutNvidia).safeParse(input)
-        .success;
+      modelFieldsSchema
+        .omit({ locations: true, replicas: true })
+        .strip()
+        .superRefine(requireImageWithoutNvidia)
+        .safeParse(input).success;
   // An edit that keeps its clusters doesn't depend on which clusters are offered right now.
   const clusterNamesChanged = !editing || !sameSet(clusterNames, start.clusterNames);
   const clusterNamesValid =
@@ -496,6 +519,7 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
           description: nameDescData.description,
           modelUri,
           replicas,
+          ...(fulfillmentCreate ? { runtime, autoscale, ...scalingFields } : {}),
           hardwareId: hardware?.id,
           image: imageInput,
           cpu: cpuInput,
@@ -563,7 +587,9 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
     if (placementClusters.length === 0 && goneClusters.length === 0) {
       return (
         <Alert isInline variant="warning" title="No clusters available">
-          {unlistedMembers.length > 0 ? (
+          {fulfillmentCreate ? (
+            'There are no eligible clusters for deployment.'
+          ) : unlistedMembers.length > 0 ? (
             <>
               {listedClustersRule} {notListedText(unlistedMembers)}
             </>
@@ -604,8 +630,14 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
           isDisabled={saving}
         />
         <Help>
-          Select the AI grid clusters where the model will run. {listedClustersRule}
-          {unlistedMembers.length > 0 && ` ${notListedText(unlistedMembers)}`}
+          Select the AI grid clusters where the model will run.
+          {!fulfillmentCreate && (
+            <>
+              {' '}
+              {listedClustersRule}
+              {unlistedMembers.length > 0 && ` ${notListedText(unlistedMembers)}`}
+            </>
+          )}
         </Help>
       </FormGroup>
     );
@@ -717,7 +749,16 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
             runtimeImage.trim() || (presetsKept ? undefined : DEFAULT_IMAGE)
           ),
         },
-        { term: 'Replicas', value: replicasEditable ? replicas : 'Autoscaled' },
+        { term: 'Serving runtime', value: input.runtime },
+        {
+          term: 'Replicas',
+          value: scaling
+            ? `${scaling.minReplicas}–${scaling.maxReplicas} (autoscaled)`
+            : replicasEditable
+              ? replicas
+              : 'Autoscaled',
+        },
+        { term: 'KEDA triggers', value: scaling?.triggers.map(({ type }) => type).join(', ') },
         { term: 'CPU', value: cpu },
         { term: 'Memory', value: memory },
         ...acceleratorItems,
@@ -892,7 +933,38 @@ export const ModelWizard: React.FC<Props> = ({ model }) => {
                         : "Enter a vLLM image for the model's hardware."}
                 </Help>
               </FormGroup>
-              {replicasEditable ? (
+              {fulfillmentCreate && (
+                <>
+                  <FormGroup label="Serving runtime" fieldId="model-serving-runtime">
+                    <TextInput
+                      id="model-serving-runtime"
+                      value={runtime}
+                      onChange={(_event, value) => setRuntime(value)}
+                      aria-describedby="model-serving-runtime-help"
+                      validated={runtimeValid ? 'default' : 'error'}
+                    />
+                    <Help
+                      id="model-serving-runtime-help"
+                      error={runtimeValid ? undefined : 'Enter a runtime name without spaces.'}
+                    >
+                      Leave blank to use the cluster default.
+                    </Help>
+                  </FormGroup>
+                  <Checkbox
+                    id="model-autoscale"
+                    label="Autoscale with KEDA"
+                    isChecked={autoscale}
+                    onChange={(_event, value) => setAutoscale(value)}
+                  />
+                </>
+              )}
+              {fulfillmentCreate && autoscale ? (
+                <ModelScalingFields
+                  value={scalingFields}
+                  onChange={setScalingFields}
+                  showError={!!scalingFields.triggers && !scaling}
+                />
+              ) : replicasEditable ? (
                 <FormGroup label="Replicas" fieldId="deployment-replicas" isRequired>
                   <CountInput
                     id="deployment-replicas"
