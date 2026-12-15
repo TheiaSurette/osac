@@ -21,10 +21,8 @@ export const pluginModelRoutes = {
 
 export const pluginModelPaths = {
   modelDeployPath: `${AI_GRID_PATH}/${pluginModelRoutes.deploy}`,
-  modelViewPath: (id: string) =>
-    generatePath(`${AI_GRID_PATH}/${pluginModelRoutes.view}`, { id: encodeURIComponent(id) }),
-  modelEditPath: (id: string) =>
-    generatePath(`${AI_GRID_PATH}/${pluginModelRoutes.edit}`, { id: encodeURIComponent(id) }),
+  modelViewPath: (id: string) => generatePath(`${AI_GRID_PATH}/${pluginModelRoutes.view}`, { id }),
+  modelEditPath: (id: string) => generatePath(`${AI_GRID_PATH}/${pluginModelRoutes.edit}`, { id }),
 };
 
 const otherActionRoutes = [
