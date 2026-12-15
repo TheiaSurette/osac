@@ -1,19 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
 import { ServiceError } from '../api/ConsoleService';
 import { ConsoleSessionContext, useConsoleSession } from '../context/useConsoleSession';
-import { pluginConsoleService } from './pluginConsoleService';
+import { parseApiRouting } from './apiRouting';
+import { getPluginConfig } from './pluginConsoleService';
+import { PluginRoutingContext } from './pluginRoutingContext';
 
 export const PluginConfigProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const session = useConsoleSession();
   const {
-    data: config,
+    data,
     error: configError,
     refetch,
   } = useQuery({
     queryKey: ['ai-grid', 'console-config', session.user?.username],
     queryFn: async () => {
       try {
-        return await pluginConsoleService.getConfig();
+        const config = await getPluginConfig();
+        return { config, routing: parseApiRouting(config.apiRouting) };
       } catch (error) {
         if (error instanceof ServiceError && error.isUnauthenticated) session.checkSession?.();
         throw error;
@@ -28,12 +31,14 @@ export const PluginConfigProvider: React.FC<React.PropsWithChildren> = ({ childr
     <ConsoleSessionContext.Provider
       value={{
         ...session,
-        config,
+        config: data?.config,
         configError: configError ?? undefined,
         reloadConfig: async () => void (await refetch()),
       }}
     >
-      {children}
+      <PluginRoutingContext.Provider value={configError ? undefined : data?.routing}>
+        {children}
+      </PluginRoutingContext.Provider>
     </ConsoleSessionContext.Provider>
   );
 };

@@ -15,7 +15,7 @@ const modelsRpc = '/api/fulfillment/osac.public.v1.Models';
 
 const consolePrefix = '/api/plugin/ai-grid-provider-console';
 const userPath = `${consolePrefix}/api/v1/user`;
-const configPath = `${consolePrefix}/api/v1/config`;
+const configPath = `${consolePrefix}/api/v1/provider-config`;
 const clustersList = `${consolePrefix}/ai_grid.v1.Clusters/List`;
 const fulfillmentRouting = '{"models":"fulfillment"}';
 let apiRouting: string | undefined;
@@ -123,7 +123,7 @@ it('uses the existing AI Grid Models API by default', async () => {
   const requests = setup(modelsUrl, true, (path) => {
     if (path === listPath) return Response.json({ items: [{ id: 'fake-model' }] });
     if (path === `${consolePrefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
-    if (path === `${consolePrefix}/api/v1/config`) return Response.json({ data: { fakeBackend: true } });
+    if (path === `${consolePrefix}/api/v1/provider-config`) return Response.json({ data: { fakeBackend: true } });
     return unexpectedRequest(path);
   });
 
@@ -266,9 +266,15 @@ it.each(['{"models":"other"}', '{"clusters":"fulfillment"}', '{"perses":"fulfill
 );
 
 it('reconciles a provider operation and rolls back a paused Models switch before a single versioned write', async () => {
+  const user = userEvent.setup();
   const provider = `${consolePrefix}/ai_grid.v1.Models`;
   let routing = { models: 'fulfillment', writesPaused: ['models'] };
   const writes: string[] = [];
+  const providerReads: string[] = [];
+  let finishReadback: () => void = () => undefined;
+  const unsettled = new Promise<void>((resolve) => {
+    finishReadback = resolve;
+  });
   let exists = true;
   window.sessionStorage.setItem(
     watchesKey('tester'),
@@ -284,14 +290,24 @@ it('reconciles a provider operation and rolls back a paused Models switch before
       },
     ]),
   );
+  const pendingModel = { id: 'pending-model', metadata: { name: 'pending-model', version: 2 } };
   const providerModel = { id: 'widget', metadata: { name: 'widget', version: 17 } };
   const requests = setup(
     modelsUrl,
     true,
-    async (path, init) => {
+    async (path, init, search) => {
       if (path === configPath) return Response.json({ data: { apiRouting: JSON.stringify(routing) } });
       if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'fulfillment-only' }] });
-      if (path === `${provider}/Get`) return Response.json({ object: providerModel });
+      if (path === `${provider}/Get`) {
+        const { id } = JSON.parse(search?.get('message') ?? (await new Response(init?.body).text())) as { id: string };
+        providerReads.push(id);
+        if (id === pendingModel.id) {
+          await unsettled;
+          return Response.json({ object: pendingModel });
+        }
+        if (id === providerModel.id) return Response.json({ object: providerModel });
+        return unexpectedRequest(`${path} for ${id}`);
+      }
       if (path === `${provider}/List`) return Response.json({ items: exists ? [providerModel] : [] });
       if (path === `${provider}/Delete`) {
         writes.push(await new Response(init?.body).text());
@@ -308,21 +324,35 @@ it('reconciles a provider operation and rolls back a paused Models switch before
 
   expect(await screen.findByRole('link', { name: 'fulfillment-only' })).toBeVisible();
   expect(screen.getByText('Writes are paused for models')).toBeVisible();
-  expect(await screen.findByText('Model Pending model saved to Git')).toBeVisible();
-  expect(requests).toContain(`${provider}/Get`);
+  await waitFor(() => expect(providerReads).toEqual(['pending-model']));
   expect(requests).not.toContain(`${modelsRpc}/Get`);
   expect(writes).toEqual([]);
 
   routing = { models: 'provider', writesPaused: [] };
   focusManager.setFocused(false);
   focusManager.setFocused(true);
-  await userEvent.click(await screen.findByRole('link', { name: 'widget' }));
+  await user.click(await screen.findByRole('link', { name: 'widget' }));
   expect(screen.queryByRole('link', { name: 'fulfillment-only' })).toBeNull();
-  await userEvent.click(await screen.findByTestId('model-actions'));
-  await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-  const dialog = await screen.findByTestId('delete-deployment-modal');
-  await userEvent.type(within(dialog).getByTestId('delete-modal-input'), 'widget');
-  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByRole('heading', { name: 'widget', level: 1 })).toBeVisible();
+  await user.click(await screen.findByRole('button', { name: 'Actions for widget' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
+  await user.type(within(dialog).getByLabelText('Type widget to confirm deletion:'), 'widget');
+  const remove = within(dialog).getByRole('button', { name: 'Delete' });
+  await waitFor(() => expect(remove).toBeEnabled());
+  expect(window.sessionStorage.getItem(watchesKey('tester'))).toContain('"stage":"readback"');
+  await user.click(remove);
+  try {
+    expect(writes).toEqual([]);
+    expect(await screen.findByText('An earlier operation must be reconciled before writing to models.')).toBeVisible();
+    expect(writes).toEqual([]);
+    expect(providerReads).toContain('widget');
+  } finally {
+    finishReadback();
+  }
+  expect(await screen.findByText('Model Pending model saved to Git')).toBeVisible();
+  await waitFor(() => expect(remove).toBeEnabled());
+  await user.click(remove);
   expect(await screen.findByText('Model widget deleted from Git')).toBeVisible();
   expect(writes).toHaveLength(1);
   expect(writes.map((body) => JSON.parse(body))).toEqual([{ id: 'widget', resourceVersion: 17 }]);
@@ -365,10 +395,10 @@ it('keeps writes blocked after an operator cannot verify a pending outcome at it
   });
   deny = false;
   await userEvent.click(await screen.findByRole('link', { name: 'widget' }));
-  await userEvent.click(await screen.findByTestId('model-actions'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Actions for widget' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-  const dialog = await screen.findByTestId('delete-deployment-modal');
-  await userEvent.type(within(dialog).getByTestId('delete-modal-input'), 'widget');
+  const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
+  await userEvent.type(within(dialog).getByLabelText('Type widget to confirm deletion:'), 'widget');
   await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
   expect(await screen.findByText('An earlier operation must be reconciled before writing to models.')).toBeVisible();
   expect(requests).not.toContain(`${provider}/Delete`);
@@ -429,7 +459,7 @@ it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUr
 );
 
 const modelReply = (id: string) => (path: string) => {
-  if (path === `${consolePrefix}/api/v1/config`) return Response.json({ data: { fakeBackend: true } });
+  if (path === `${consolePrefix}/api/v1/provider-config`) return Response.json({ data: { fakeBackend: true } });
   if (path === `${consolePrefix}/ai_grid.v1.Models/Get`) return Response.json({ object: { id } });
   if (path === `${consolePrefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
   if (path === `${consolePrefix}/ai_grid.v1.Models/ListLocations`) return Response.json({ items: [] });

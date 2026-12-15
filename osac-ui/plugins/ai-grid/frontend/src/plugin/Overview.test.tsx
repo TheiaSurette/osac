@@ -49,7 +49,7 @@ const setup = (initialPath: string, listModels = () => Response.json({ items: [m
     switch (pathname) {
       case `${prefix}/api/v1/user`:
         return Response.json({ data: { username: 'tester', groups: [], isProviderAdmin: true } });
-      case `${prefix}/api/v1/config`:
+      case `${prefix}/api/v1/provider-config`:
         return Response.json({ data: { fakeBackend: true, apiRouting } });
       case `${prefix}/ai_grid.v1.Clusters/List`:
         return Response.json({ items: clusters });

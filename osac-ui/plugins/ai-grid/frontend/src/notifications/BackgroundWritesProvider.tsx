@@ -33,7 +33,14 @@ import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } 
 import { useNotifications } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
 import { modelFields, subscriptionFields } from './writeFields';
-import { failedText, pendingText, succeededText, type WriteSubject, type WriteTarget } from './writeText';
+import {
+  failedText,
+  pendingText,
+  succeededText,
+  unconfirmedWriteBlock,
+  type WriteSubject,
+  type WriteTarget,
+} from './writeText';
 import {
   CLUSTER_POLL_MS,
   READBACK_POLL_MS,
@@ -646,10 +653,26 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
     };
   }, [owner, storage, save, startWatch, unregisterNotification, recoveryPolicy]);
 
+  const hasUnconfirmedWrite = useCallback<BackgroundWritesValue['hasUnconfirmedWrite']>(
+    (subject) =>
+      records.current.some(
+        (record) =>
+          record.subject === subject &&
+          (record.stage === 'sent' ||
+            record.stage === 'readback' ||
+            record.unconfirmed ||
+            record.origin === 'fulfillment'),
+      ),
+    [],
+  );
+
   const submitWrite = useCallback<BackgroundWritesValue['submitWrite']>(
     async ({ draft, ...target }, send, idOf) => {
       if (target.origin === 'fulfillment') {
         throw new ConnectError('Fulfillment write recovery is unavailable.', Code.FailedPrecondition);
+      }
+      if (recoveryPolicy && hasUnconfirmedWrite(target.subject)) {
+        throw new ConnectError(unconfirmedWriteBlock(target.subject), Code.FailedPrecondition);
       }
       const sentAt = now();
       const key = newKey();
@@ -723,7 +746,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
       });
       return 'pending';
     },
-    [now, formWait, notify, startWatch, landed, keep, drop, keepDraft, recoveryPolicy],
+    [now, formWait, notify, startWatch, landed, keep, drop, keepDraft, recoveryPolicy, hasUnconfirmedWrite],
   );
 
   const followWrite = useCallback<BackgroundWritesValue['followWrite']>(
@@ -736,11 +759,6 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   );
 
   const draftOf = useCallback((id: string) => drafts.current.find((d) => d.key === id), []);
-  const hasUnconfirmedWrite = useCallback<BackgroundWritesValue['hasUnconfirmedWrite']>(
-    (subject) => records.current.some((r) => r.subject === subject && (r.unconfirmed || r.origin === 'fulfillment')),
-    [],
-  );
-
   const value = useMemo(
     () => ({ submitWrite, followWrite, draftOf, hasUnconfirmedWrite }),
     [submitWrite, followWrite, draftOf, hasUnconfirmedWrite],
