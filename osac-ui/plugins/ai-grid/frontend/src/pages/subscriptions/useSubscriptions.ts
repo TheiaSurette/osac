@@ -140,7 +140,11 @@ export const useSubscriptionWrites = () => {
           (response) => response.object?.id,
         );
       },
-      updateSubscription: (request: MessageInitShape<typeof SubscriptionsUpdateRequestSchema>, name: string) => {
+      updateSubscription: (
+        request: MessageInitShape<typeof SubscriptionsUpdateRequestSchema>,
+        name: string,
+        initialStatus?: string,
+      ) => {
         if (publicRead) {
           if (!publicWrites) throw new ConnectError('Public subscription writes are paused.', Code.FailedPrecondition);
           return publicWrites.update(
@@ -148,6 +152,7 @@ export const useSubscriptionWrites = () => {
             request.updateMask?.paths ?? [],
             name,
             beginTenantCheck(),
+            initialStatus,
           );
         }
         return submitWrite(

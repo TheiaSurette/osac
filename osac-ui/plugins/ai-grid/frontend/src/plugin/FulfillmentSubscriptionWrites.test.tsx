@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -38,6 +38,7 @@ const initial = {
 
 interface FixtureOptions {
   writeStatus?: number;
+  unresolvedEdit?: boolean;
   tenantStatus?: number;
   subscriptionsPaused?: boolean;
   finalizer?: boolean;
@@ -104,6 +105,9 @@ const setup = (path: string, options: FixtureOptions = {}) => {
           return Response.json({ code: 'aborted', message: 'Conflict in fixture' }, { status: 409 });
         if (options.writeStatus === 403)
           return Response.json({ code: 'permission_denied', message: 'Write access denied' }, { status: 403 });
+        if (options.unresolvedEdit) {
+          return Response.json({ code: 'internal', message: 'Update outcome unknown' }, { status: 500 });
+        }
         const payload = input as { object: { spec: Partial<typeof initial.spec> } };
         subscription = {
           ...initial,
@@ -156,7 +160,7 @@ it('updates only priority with a lock, verifies the current tenant, and reads th
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
   expect(await screen.findByRole('heading', { name: 'research', level: 1 })).toBeVisible();
-  expect(await screen.findByTestId('subscription-priority')).toHaveTextContent('42');
+  await waitFor(() => expect(screen.getByTestId('subscription-priority')).toHaveTextContent('42'));
   expect(messages.filter(({ method }) => method === `${publicApi}.Subscriptions/Update`)).toEqual([
     {
       method: `${publicApi}.Subscriptions/Update`,
@@ -281,9 +285,25 @@ it('keeps an unverified tenant name plain and blocks mutation', async () => {
   expect(messages.some(({ method }) => method.endsWith('/Update'))).toBe(false);
 });
 
-it('keeps an Internal after a public edit pending without sending a second mutation', async () => {
+it('reconciles an Internal after a public edit with one mutation and a public readback', async () => {
   const user = userEvent.setup();
   const messages = setup(`${list}/view/research`, { writeStatus: 500 });
+  await openAction(user, 'Edit');
+  await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
+  await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+  const updateIndex = messages.findIndex(({ method }) => method.endsWith('.Subscriptions/Update'));
+  expect(messages.slice(updateIndex + 1)).toContainEqual({
+    method: `${publicApi}.Subscriptions/Get`,
+    input: { id: 'research' },
+  });
+  expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Update'))).toHaveLength(1);
+});
+
+it('blocks a second public edit while the first write remains unconfirmed', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/view/research`, { writeStatus: 500, unresolvedEdit: true });
   await openAction(user, 'Edit');
   await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
   await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
@@ -352,6 +372,6 @@ it('accepts a confirmed equivalent update when the backend retains the locked ve
   await user.type(await screen.findByRole('textbox', { name: 'Description' }), ' ');
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
-  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+  expect(await screen.findByText('No changes were needed for subscription research')).toBeVisible();
   expect(messages.filter(({ method }) => method === `${publicApi}.Subscriptions/Update`)).toHaveLength(1);
 });

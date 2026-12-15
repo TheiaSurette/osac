@@ -47,20 +47,11 @@ export const loadFulfillmentSubscription = async (transport: Transport, id: stri
 const unknownOutcome = (id: string, cause?: unknown) =>
   new ConnectError(`Unable to confirm the write for subscription ${id}.`, Code.Unavailable, undefined, [], cause);
 
-const persist = async (id: string, send: () => Promise<object>) => {
-  try {
-    await send();
-  } catch (cause) {
-    // The public API can fail while enriching a response after the write lands.
-    if (ConnectError.from(cause).code === Code.Internal) throw unknownOutcome(id, cause);
-    throw cause;
-  }
-};
-
 const verifySaved = async (transport: Transport, id: string, expected: WriteFields, minimumVersion: number) => {
   try {
     const saved = await loadFulfillmentSubscription(transport, id);
-    if ((saved.metadata?.version ?? 0) >= minimumVersion && holdsSent(expected, subscriptionFields(saved))) return;
+    const version = saved.metadata?.version ?? 0;
+    if (version >= minimumVersion && holdsSent(expected, subscriptionFields(saved))) return;
   } catch (cause) {
     throw unknownOutcome(id, cause);
   }
@@ -99,12 +90,18 @@ export const fulfillmentSubscriptionWrites = (
           organization,
         },
         async () => {
-          await persist(object.id, () => callUnaryMethod(transport, create, { object: toPublic(object) }));
+          await callUnaryMethod(transport, create, { object: toPublic(object) });
           await verifySaved(transport, object.id, expected, 1);
         },
       );
     },
-    update: async (object: Subscription, paths: string[], name: string, signal: AbortSignal) => {
+    update: async (
+      object: Subscription,
+      paths: string[],
+      name: string,
+      signal: AbortSignal,
+      initialStatus?: string,
+    ) => {
       const version = versionOf(object);
       if (!paths.length) throw new ConnectError('No subscription changes to save.', Code.InvalidArgument);
       await verifyTenant(object, signal);
@@ -114,33 +111,43 @@ export const fulfillmentSubscriptionWrites = (
       // Write only the changed values, even for subfields of spec. Keep the tenant ID for the
       // authorization check above; it is immutable and does not belong in the mutation payload.
       return submitWrite(
-        { subject: 'subscription', op: 'update', origin: 'fulfillment', id: object.id, name, version, expected },
+        {
+          subject: 'subscription',
+          op: 'update',
+          origin: 'fulfillment',
+          id: object.id,
+          name,
+          version,
+          expected,
+          initialStatus,
+        },
         async () => {
           const spec = publicObject.spec;
-          await persist(object.id, () =>
-            callUnaryMethod(transport, update, {
-              object: {
-                id: object.id,
-                metadata: {
-                  name: object.id,
-                  version,
-                  ...(paths.includes('metadata.annotations') && { annotations: publicObject.metadata?.annotations }),
-                },
-                spec: paths.some((path) => path.startsWith('spec.'))
-                  ? {
-                      ...(paths.includes('spec.owner') && { owner: spec?.owner }),
-                      ...(paths.includes('spec.model_refs') && { modelRefs: spec?.modelRefs }),
-                      ...(paths.includes('spec.priority') && { priority: spec?.priority }),
-                      ...(paths.includes('spec.inference_priority') && { inferencePriority: spec?.inferencePriority }),
-                    }
-                  : undefined,
+          const response = await callUnaryMethod(transport, update, {
+            object: {
+              id: object.id,
+              metadata: {
+                name: object.id,
+                version,
+                ...(paths.includes('metadata.annotations') && { annotations: publicObject.metadata?.annotations }),
               },
-              updateMask: { paths },
-              lock: true,
-            }),
-          );
+              spec: paths.some((path) => path.startsWith('spec.'))
+                ? {
+                    ...(paths.includes('spec.owner') && { owner: spec?.owner }),
+                    ...(paths.includes('spec.model_refs') && { modelRefs: spec?.modelRefs }),
+                    ...(paths.includes('spec.priority') && { priority: spec?.priority }),
+                    ...(paths.includes('spec.inference_priority') && { inferencePriority: spec?.inferencePriority }),
+                  }
+                : undefined,
+            },
+            updateMask: { paths },
+            lock: true,
+          });
           await verifySaved(transport, object.id, expected, version);
+          return response.object?.metadata?.version;
         },
+        undefined,
+        (savedVersion) => savedVersion,
       );
     },
     delete: async (object: Subscription, name: string, signal: AbortSignal) => {
@@ -150,9 +157,7 @@ export const fulfillmentSubscriptionWrites = (
       return submitWrite(
         { subject: 'subscription', op: 'delete', origin: 'fulfillment', id: object.id, name, version },
         async () => {
-          await persist(object.id, () =>
-            callUnaryMethod(transport, delete$, { id: object.id, resourceVersion: version }),
-          );
+          await callUnaryMethod(transport, delete$, { id: object.id, resourceVersion: version });
           try {
             const saved = await loadFulfillmentSubscription(transport, object.id);
             if (saved.metadata?.deletionTimestamp) return;
