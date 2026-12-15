@@ -51,7 +51,16 @@ export type ModelPhaseWord = 'Ready' | 'Pending' | 'Failed' | 'Partially ready' 
  * Partially ready (a model only), Failed, Stopped; Unknown for a value newer than the pin.
  */
 export type StateWord =
-  'Saved to Git' | 'Syncing' | 'Synced' | 'Starting' | 'Ready' | 'Partially ready' | 'Failed' | 'Stopped' | 'Unknown';
+  | 'Pending'
+  | 'Saved to Git'
+  | 'Syncing'
+  | 'Synced'
+  | 'Starting'
+  | 'Ready'
+  | 'Partially ready'
+  | 'Failed'
+  | 'Stopped'
+  | 'Unknown';
 
 /**
  * Whether Argo CD has applied Git's change on a cluster (ModelSyncState): Synced, Out of sync (not
@@ -335,7 +344,7 @@ export const toModelView = (model: Model | FulfillmentModel): ModelView => {
     state:
       stateWordOf(status?.state) ??
       (phase === 'Saved to Git' ||
-      (publicModel && (phase === 'Failed' || phase === 'Partially ready' || phase === 'Ready'))
+      (publicModel && (phase === 'Pending' || phase === 'Failed' || phase === 'Partially ready' || phase === 'Ready'))
         ? phase
         : 'Unknown'),
     ingress: (status?.ingress ?? []).map((i) => ({

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { focusManager } from '@tanstack/react-query';
 
 import { useNotifications } from '../notifications/useNotifications';
-import { watchesKey } from '../notifications/storageKeys';
+import { notificationsKey, watchesKey } from '../notifications/storageKeys';
 import AIGridContextProvider from './AIGridContextProvider';
 import AIGridRoutes from './AIGridRoutes';
 
@@ -559,4 +559,29 @@ it('filters the public catalog by the IDs referenced by provider subscriptions',
   expect(await screen.findByRole('link', { name: 'engineering' })).toBeVisible();
   await waitFor(() => expect(requestedFilters).toEqual(['this.id in ["granite"]']));
   expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+});
+
+it('does not follow a stored public model action to a provider model with the same ID', async () => {
+  apiRouting = undefined;
+  window.sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'public-widget',
+        title: 'Model Widget is ready',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: false,
+        actions: [{ title: 'View model', to: '/extensions/ai-grid/models/widget?model-api=fulfillment' }],
+      },
+    ]),
+  );
+  const requests = setup('/extensions/ai-grid/clusters', true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    return unexpectedRequest(path);
+  });
+  await userEvent.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { name: 'This model link uses a different API' })).toBeVisible();
+  expect(requests.some((path) => path.endsWith('Models/Get'))).toBe(false);
 });

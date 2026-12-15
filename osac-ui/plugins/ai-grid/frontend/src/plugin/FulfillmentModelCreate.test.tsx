@@ -55,6 +55,11 @@ const setup = (path = base, fixture: Fixture = {}) => {
       });
     }
     if (pathname === `${modelsRpc}/List`) return Response.json({ items: catalog, total: catalog.length });
+    if (pathname === `${modelsRpc}/Get`) {
+      return catalog.length
+        ? Response.json({ object: { ...catalog[0], metadata: { version: 1 } } })
+        : Response.json({ code: 'not_found', message: 'No model exists' }, { status: 404 });
+    }
     if (pathname === `${modelsRpc}/ListPlacementClusters`)
       return fixture.placement?.(targets) ?? Response.json({ clusters: targets });
     if (pathname === `${modelsRpc}/ListLocations`) return Response.json({ locations: targets });
@@ -246,12 +251,12 @@ it('holds an uncertain Create at the public origin without retry or provider rea
   await selectTarget(user);
   await user.click(await screen.findByRole('button', { name: 'Deploy' }));
 
-  expect(await screen.findByText('Unable to reconcile model Fixture model')).toBeVisible();
+  expect(await screen.findByText('Request sent for model Fixture model')).toBeVisible();
   expect(JSON.parse(window.sessionStorage.getItem(watchesKey('test-admin')) ?? '[]')).toContainEqual(
     expect.objectContaining({ origin: 'fulfillment', subject: 'model', id: 'fixture-model', stage: 'readback' }),
   );
   expect(writes).toHaveLength(1);
-  expect(requests).not.toContain(`${modelsRpc}/Get`);
+  await waitFor(() => expect(requests).toContain(`${modelsRpc}/Get`));
   expect(requests.some((path) => path.includes('/ai_grid.v1.Models/'))).toBe(false);
 });
 
