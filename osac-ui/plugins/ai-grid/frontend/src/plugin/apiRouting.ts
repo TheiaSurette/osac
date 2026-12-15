@@ -1,0 +1,77 @@
+import { Code, ConnectError, type Interceptor } from '@connectrpc/connect';
+import { z } from 'zod';
+import type { WriteSubject } from '../notifications/writeText';
+
+const service = z.enum(['provider', 'fulfillment']).default('provider');
+const resourceGroup = z.enum(['tenants', 'models', 'subscriptions', 'clusters']);
+const apiRouting = z.strictObject({
+  tenants: service,
+  models: service,
+  subscriptions: service,
+  clusters: service,
+  writesPaused: z.array(resourceGroup).default([]),
+});
+
+export type ApiRouting = z.output<typeof apiRouting>;
+type Group = z.output<typeof resourceGroup>;
+type Service = ApiRouting[Group];
+export const groupForWrite = { model: 'models', subscription: 'subscriptions', cluster: 'clusters' } as const;
+const writeSubject: Readonly<Partial<Record<Group, WriteSubject>>> = {
+  models: 'model',
+  subscriptions: 'subscription',
+  clusters: 'cluster',
+};
+
+const rpcGroup: Readonly<Record<string, Group | undefined>> = {
+  Tenants: 'tenants',
+  Models: 'models',
+  Subscriptions: 'subscriptions',
+  Clusters: 'clusters',
+};
+
+export const guardApiRouting =
+  (routing: ApiRouting, service: Service, hasUnconfirmedWrite?: (subject: WriteSubject) => boolean): Interceptor =>
+  (next) =>
+  async (request) => {
+    const group = rpcGroup[request.service.name];
+    if (group) {
+      if (routing[group] !== service) {
+        throw new ConnectError(`The selected API does not support this ${group} workflow.`, Code.Unimplemented);
+      }
+      const read = request.method.name.startsWith('Get') || request.method.name.startsWith('List');
+      if (!read) {
+        const subject = writeSubject[group];
+        if (subject && hasUnconfirmedWrite?.(subject)) {
+          throw new ConnectError(
+            `An earlier operation must be reconciled before writing to ${group}.`,
+            Code.FailedPrecondition,
+          );
+        }
+        if (routing.writesPaused.includes(group) || service === 'fulfillment') {
+          throw new ConnectError(`Writes to ${group} are paused.`, Code.FailedPrecondition);
+        }
+      }
+    }
+    return next(request);
+  };
+
+export const parseApiRouting = (config: string | undefined): ApiRouting => {
+  let value: unknown;
+  try {
+    value = JSON.parse(config || '{}');
+  } catch {
+    throw new Error('The API routing configuration must be a JSON object.');
+  }
+  const result = apiRouting.safeParse(value);
+  if (!result.success) {
+    throw new Error('Check the resource groups, API sources, and paused writes in the API routing configuration.');
+  }
+  const { tenants, models, subscriptions, clusters } = result.data;
+  if (
+    [tenants, subscriptions, clusters].includes('fulfillment') ||
+    (models === 'fulfillment' && !import.meta.env.DEV)
+  ) {
+    throw new Error('The selected Fulfillment APIs are unavailable for this deployment.');
+  }
+  return result.data;
+};

@@ -45,6 +45,7 @@ export type BackgroundWritesValue = {
   followWrite: (target: WriteTarget) => void;
   /** A refused create's draft, by the id in the toast's link (`?draft=`). */
   draftOf: (id: string) => WriteDraft | undefined;
+  hasUnconfirmedWrite: (subject: WriteSubject) => boolean;
 };
 
 export const BackgroundWritesContext = createContext<BackgroundWritesValue>({
@@ -55,6 +56,7 @@ export const BackgroundWritesContext = createContext<BackgroundWritesValue>({
   },
   followWrite: () => undefined,
   draftOf: () => undefined,
+  hasUnconfirmedWrite: () => false,
 });
 
 export const useBackgroundWrites = () => useContext(BackgroundWritesContext);
