@@ -191,10 +191,7 @@ const ConfiguredRoutes = () => {
                     </ByParams>
                   }
                 />
-                <Route
-                  path={pluginModelRoutes.deploy}
-                  element={fulfillmentModelsEnabled ? <PluginNotFound /> : <ModelWizard />}
-                />
+                <Route path={pluginModelRoutes.deploy} element={<ModelWizard />} />
                 <Route
                   path={pluginModelRoutes.edit}
                   element={

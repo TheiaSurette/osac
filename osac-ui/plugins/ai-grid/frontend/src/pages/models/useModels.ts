@@ -2,9 +2,11 @@
 // BFF's relay), and Subscriptions/List for the subscriptions that use a model. Reads poll as the
 // Clusters pages do (useClusters.ts); writes are sent from the app root (useBackgroundWrites), which
 // refetches every Models query once they land.
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { callUnaryMethod, useQuery, useTransport } from '@connectrpc/connect-query';
-import { skipToken } from '@tanstack/react-query';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { create as createFulfillmentModel } from '../../gen-fulfillment/osac/public/v1/models_service-Models_connectquery';
+import { skipToken, useQuery as useReactQuery } from '@tanstack/react-query';
 import { toServiceError } from '../../api/connect/errors';
 import { useBackgroundWrites, type WriteOutcome } from '../../notifications/useBackgroundWrites';
 import { sentModelFields } from '../../notifications/writeFields';
@@ -28,7 +30,8 @@ import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters'
 import type { ModelDraft } from './modelDraft';
 import { createRequestOf, updateRequestOf, type ModelInput } from './modelRequests';
 import { changingOf, titleOf, toModelView, type ModelView } from './modelView';
-import { useModelReadTransport } from './modelReadTransport';
+import { useModelReadTransport, useModelWriteTransport } from './modelReadTransport';
+import { fulfillmentCreateRequestOf, loadFulfillmentPlacementClusters } from './fulfillmentModelCreate';
 import { useFulfillmentModel, useFulfillmentModelList } from './useFulfillmentModelReads';
 
 const modelViews = (answer: ModelsListResponse | undefined) => answer?.items.map(toModelView) ?? [];
@@ -84,8 +87,23 @@ export const useModel = (id: string, { poll = true }: { poll?: boolean } = {}): 
  * The clusters a model can be placed on, from Models/ListPlacementClusters: loaded when the wizard
  * opens and again on `refresh`, not polled.
  */
-export const usePlacementClusters = (): Loaded<string[]> =>
-  useLoaded(useQuery(listPlacementClusters, {}, { retry: false }), clusterNames);
+const loadedClusterNames = (names: string[] | undefined) => names ?? [];
+export const usePlacementClusters = (): Loaded<string[]> => {
+  const transport = useModelWriteTransport();
+  const provider = useLoaded(
+    useQuery(listPlacementClusters, transport ? skipToken : {}, { retry: false }),
+    clusterNames,
+  );
+  const fulfillment = useLoaded(
+    useReactQuery({
+      queryKey: ['ai-grid', 'fulfillment-model-placement'],
+      queryFn: transport ? ({ signal }) => loadFulfillmentPlacementClusters(transport, signal) : skipToken,
+      retry: false,
+    }),
+    loadedClusterNames,
+  );
+  return transport ? fulfillment : provider;
+};
 
 /** What the wizard and the delete dialog write, and how the dialog loads a model again. */
 export type ModelWrites = {
@@ -107,7 +125,10 @@ export type ModelWrites = {
  */
 export const useModelWrites = (): ModelWrites => {
   const transport = useTransport();
+  const fulfillment = useModelWriteTransport();
   const { submitWrite } = useBackgroundWrites();
+  const pendingPlacementCheck = useRef<AbortController>(undefined);
+  useEffect(() => () => pendingPlacementCheck.current?.abort(), [fulfillment]);
   return useMemo(() => {
     const call = async <T>(fn: () => Promise<T>) => {
       try {
@@ -118,6 +139,45 @@ export const useModelWrites = (): ModelWrites => {
     };
     return {
       createModel: (input, draft) => {
+        if (fulfillment) {
+          return call(async () => {
+            if (!input.clusters.length) throw new ConnectError('Select at least one cluster.', Code.InvalidArgument);
+            const controller = new AbortController();
+            pendingPlacementCheck.current?.abort();
+            pendingPlacementCheck.current = controller;
+            const eligible = await loadFulfillmentPlacementClusters(fulfillment, controller.signal);
+            controller.signal.throwIfAborted();
+            const removed = input.clusters.filter((name) => !eligible.includes(name));
+            if (removed.length) {
+              throw new ConnectError(
+                `Selected clusters are no longer available: ${removed.join(', ')}.`,
+                Code.InvalidArgument,
+              );
+            }
+            return submitWrite(
+              {
+                origin: 'fulfillment',
+                subject: 'model',
+                op: 'create',
+                id: input.name,
+                name: input.displayName.trim() || input.name,
+                clusters: input.clusters,
+                draft,
+              },
+              async () => {
+                const response = await callUnaryMethod(
+                  fulfillment,
+                  createFulfillmentModel,
+                  fulfillmentCreateRequestOf(input),
+                );
+                if (response.object?.id !== input.name) {
+                  throw new ConnectError('The response did not identify the created model.', Code.Unavailable);
+                }
+                return response;
+              },
+            );
+          });
+        }
         const request = createRequestOf(input);
         return call(() =>
           submitWrite(
@@ -167,7 +227,7 @@ export const useModelWrites = (): ModelWrites => {
         return object && toModelView(object);
       },
     };
-  }, [transport, submitWrite]);
+  }, [transport, fulfillment, submitWrite]);
 };
 
 /**

@@ -35,7 +35,7 @@ import { availabilityOf, stateRank, statusOpens } from './modelStatusInfo';
 import { titleOf, type ModelView } from './modelView';
 import { useDeleteModel } from './useDeleteModel';
 import { useModelList } from './useModels';
-import { useModelReadTransport } from './modelReadTransport';
+import { useModelReadTransport, useModelWriteTransport } from './modelReadTransport';
 import { useClusterList } from '../clusters/useClusters';
 
 type Column = { label: string; sort: (a: ModelView, b: ModelView) => number };
@@ -63,7 +63,9 @@ export const ModelsPage: React.FC = () => {
   const { user } = useConsoleSession();
   const { modelDeployPath, modelViewPath, modelEditPath, showSkeleton = false } = useCatalogPages();
   const readOnly = !!useModelReadTransport();
+  const createTransport = useModelWriteTransport();
   const canWrite = !!user?.isProviderAdmin && !readOnly;
+  const canDeploy = !!user?.isProviderAdmin && (!readOnly || !!createTransport);
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<{ index: number; direction: 'asc' | 'desc' }>({
     index: STATUS_COLUMN,
@@ -106,7 +108,7 @@ export const ModelsPage: React.FC = () => {
     setStatusModelId(undefined);
   }
 
-  const deployButton = canWrite ? (
+  const deployButton = canDeploy ? (
     <Button component={(props) => <Link {...props} to={modelDeployPath} />}>Deploy model</Button>
   ) : null;
 
@@ -120,7 +122,7 @@ export const ModelsPage: React.FC = () => {
     if (loaded && models.length === 0) {
       return (
         <EmptyListState title="No models" action={deployButton}>
-          {readOnly
+          {!canDeploy
             ? 'No models are available through Fulfillment.'
             : 'To serve models on clusters in the AI grid, deploy one.'}
         </EmptyListState>
@@ -140,7 +142,7 @@ export const ModelsPage: React.FC = () => {
                 value={filter}
                 onChange={setFilter}
               />
-              {canWrite && (
+              {canDeploy && (
                 <ToolbarItem>
                   {loaded ? deployButton : <Skeleton aria-hidden="true" width="8rem" height="2.25rem" />}
                 </ToolbarItem>
