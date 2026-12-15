@@ -174,10 +174,6 @@ func (a *App) relayPerses(w http.ResponseWriter, r *http.Request) {
 			perses.WriteError(w, http.StatusUnauthorized, "hub authentication is required")
 			return
 		}
-		w = &hubTokenResponse{
-			ResponseWriter: w,
-			rejectToken:    func() { a.hubAuth.Invalidate(caller, hubToken) },
-		}
 		a.perses.ServeHTTP(w, r.WithContext(perses.WithToken(r.Context(), hubToken)))
 		return
 	}

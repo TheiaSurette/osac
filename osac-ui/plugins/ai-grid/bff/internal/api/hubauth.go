@@ -34,18 +34,3 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	a.hubAuth.HandleCallback(w, r)
 }
-
-// hubTokenResponse evicts a rejected token before the caller can request a new challenge.
-type hubTokenResponse struct {
-	http.ResponseWriter
-	rejectToken func()
-}
-
-func (w *hubTokenResponse) WriteHeader(status int) {
-	if status == http.StatusUnauthorized {
-		w.rejectToken()
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *hubTokenResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
