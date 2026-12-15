@@ -21,6 +21,7 @@ import {
   groupsOf,
   isDeleting,
   modelRefsOf,
+  organizationRefForTenant,
   organizationRefOf,
   readyConditionOf,
   refKey,
@@ -29,7 +30,9 @@ import {
   toTokenLimits,
 } from './subscriptionText';
 import { displayNameOf } from '../models/modelView';
+import { modelPath } from '../models/modelUtils';
 import { useSubscription } from './useSubscriptions';
+import { useSharedCatalogSource, useSubscriptionReadTransport } from './subscriptionReadTransport';
 import { OrganizationName } from './OrganizationName';
 import { SubscriptionDetailsSection } from './viewSubscription/SubscriptionDetailsSection';
 import { SubscriptionGroupsSection } from './viewSubscription/SubscriptionGroupsSection';
@@ -78,13 +81,19 @@ export const ViewSubscriptionPage: React.FC = () => {
   const { data: info, loaded, error, refresh } = useSubscription(id, { poll: true });
   const { data: organizations, known: organizationsKnown } = useOrganizationDirectory();
   const { user } = useConsoleSession();
-  const { subscriptionsPath } = useCatalogPages();
-  const canWrite = !!user?.isProviderAdmin;
+  const { subscriptionsPath, modelsPath } = useCatalogPages();
+  const sharedCatalog = useSharedCatalogSource();
+  const fulfillment = !!useSubscriptionReadTransport();
+  const canWrite = !!user?.isProviderAdmin && sharedCatalog && !fulfillment;
   const subscription = info?.object;
   const title = subscription ? displayNameOf(subscription) : id;
   const backUrl = getBackUrl(location.state, subscriptionsPath);
   const ready = readyConditionOf(subscription?.status?.conditions);
-  const organization = subscription ? organizationRefOf(subscription, organizations, organizationsKnown) : undefined;
+  const organization = subscription
+    ? fulfillment
+      ? organizationRefForTenant(subscription, organizations)
+      : organizationRefOf(subscription, organizations, organizationsKnown)
+    : undefined;
 
   return (
     <PageStateSection
@@ -132,6 +141,7 @@ export const ViewSubscriptionPage: React.FC = () => {
               key: refKey(ref),
               title: refTitleOf(ref),
               name: ref.name,
+              ...(sharedCatalog && ref.modelId && { link: modelPath({ id: ref.modelId }, modelsPath) }),
               ...registrationStatusOf(info.modelRegistrations, ref),
               tokenRateLimits: toTokenLimits(ref.tokenRateLimits),
               unlimited: ref.unlimited,

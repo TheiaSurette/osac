@@ -73,6 +73,15 @@ mapped tenant. Production remains on provider Tenants until deployment checks
 verify access, identity mapping, and subscriber inference. See the
 [tenant migration verification runbook](tools/tenant-migration/README.md).
 
+In a development plugin, set `subscriptions: fulfillment` to read subscription
+lists, details, and model references from public Fulfillment. Create, edit, and
+delete stay unavailable in this mode. Public subscription details resolve
+customers by OSAC Tenant ID when the public Tenant directory is configured.
+Otherwise the page shows the ID. Model links and subscription lookups require a
+shared source. Model deletion is unavailable while the sources differ.
+Production subscription traffic stays on the provider pending authorization,
+policy and workflow verification.
+
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator
 sessions. Check outstanding notifications and reconcile uncertain operations

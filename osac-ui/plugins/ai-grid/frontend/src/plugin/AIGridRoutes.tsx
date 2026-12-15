@@ -131,6 +131,7 @@ const ConfiguredRoutes = () => {
   }
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
   const fulfillmentModelsEnabled = routing.models === 'fulfillment';
+  const subscriptionWritesUnavailable = routing.subscriptions === 'fulfillment' || fulfillmentModelsEnabled;
 
   return (
     <RouteTransports routing={routing} key={JSON.stringify(routing)}>
@@ -186,13 +187,20 @@ const ConfiguredRoutes = () => {
                   }
                 />
                 <Route path="subscriptions" element={<SubscriptionsPage />} />
-                <Route path="subscriptions/create" element={<CreateSubscriptionPage />} />
+                <Route
+                  path="subscriptions/create"
+                  element={subscriptionWritesUnavailable ? <PluginNotFound /> : <CreateSubscriptionPage />}
+                />
                 <Route
                   path="subscriptions/edit/:id"
                   element={
-                    <ByParams>
-                      <EditSubscriptionPage />
-                    </ByParams>
+                    subscriptionWritesUnavailable ? (
+                      <PluginNotFound />
+                    ) : (
+                      <ByParams>
+                        <EditSubscriptionPage />
+                      </ByParams>
+                    )
                   }
                 />
                 <Route

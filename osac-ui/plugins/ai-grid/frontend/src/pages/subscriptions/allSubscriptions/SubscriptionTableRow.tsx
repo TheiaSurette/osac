@@ -32,6 +32,8 @@ import type { SubscriptionColumn } from './columns';
 import { ExpandedGroupsPanel } from './ExpandedGroupsPanel';
 import type { ModelsState } from './ExpandedModelsPanel';
 import { ExpandedModelsPanel } from './ExpandedModelsPanel';
+import { useSharedCatalogSource } from '../subscriptionReadTransport';
+import { modelPath } from '../../models/modelUtils';
 
 type Props = {
   subscription: Subscription;
@@ -56,7 +58,8 @@ export const SubscriptionTableRow: React.FC<Props> = ({
   onDelete,
 }) => {
   const navigate = useNavigate();
-  const { subscriptionsPath } = useCatalogPages();
+  const { subscriptionsPath, modelsPath } = useCatalogPages();
+  const sharedCatalog = useSharedCatalogSource();
   const [expanded, setExpanded] = useState<Panel>();
   const groups = groupsOf(subscription);
   const modelRefs = modelRefsOf(subscription);
@@ -170,7 +173,12 @@ export const SubscriptionTableRow: React.FC<Props> = ({
         <Td colSpan={columns.length + (canWrite ? 1 : 0)}>
           <ExpandableRowContent>
             {expanded === 'models' && (
-              <ExpandedModelsPanel modelRefs={modelRefs} models={models} modelsState={modelsState} />
+              <ExpandedModelsPanel
+                modelRefs={modelRefs}
+                models={models}
+                modelsState={modelsState}
+                modelViewPath={sharedCatalog ? (id) => modelPath({ id }, modelsPath) : undefined}
+              />
             )}
           </ExpandableRowContent>
         </Td>

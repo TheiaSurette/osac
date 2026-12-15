@@ -522,42 +522,40 @@ const subscriptionReply = (path: string) => {
   return unexpectedRequest(path);
 };
 
-it('offers the Fulfillment model ID in the subscription picker while keeping writes paused', async () => {
+it('keeps subscription create closed while model and subscription sources differ', async () => {
   apiRouting = fulfillmentRouting;
-  const requests = setup(`${subscriptionsUrl}/create`, true, (path) => {
-    if (path === `${modelsRpc}/List`) {
-      return Response.json({
-        total: 1,
-        size: 1,
-        items: [{ id: 'public-granite', metadata: { annotations: { 'openshift.io/display-name': 'Public Granite' } } }],
-      });
-    }
-    return subscriptionReply(path);
-  });
-  await userEvent.click(await screen.findByRole('button', { name: 'Add models' }));
-  const picker = await screen.findByRole('dialog', { name: 'Add models' });
-  await userEvent.click(within(picker).getByRole('checkbox', { name: 'Select Public Granite' }));
-  await userEvent.click(within(picker).getByRole('button', { name: 'Add' }));
-  await waitFor(() => expect(picker).not.toBeInTheDocument());
-  expect(screen.getByText('Public Granite')).toBeVisible();
+  const requests = setup(`${subscriptionsUrl}/create`, true, subscriptionReply);
+  expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeVisible();
+  expect(requests).not.toContain(`${modelsRpc}/List`);
   expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
-  expect(screen.getByRole('button', { name: 'Create subscription' })).toHaveAttribute('aria-disabled', 'true');
 });
 
-it('filters the public catalog by the IDs referenced by provider subscriptions', async () => {
+it('does not resolve provider subscription references through public Models', async () => {
   apiRouting = fulfillmentRouting;
-  const requestedFilters: string[] = [];
-  const requests = setup(subscriptionsUrl, true, async (path, init, search) => {
-    if (path === `${modelsRpc}/List`) {
-      const { filter } = JSON.parse(search?.get('message') ?? (await new Response(init?.body).text())) as {
-        filter: string;
-      };
-      requestedFilters.push(filter);
-      return Response.json({ total: 1, size: 1, items: [{ id: 'granite' }] });
-    }
-    return subscriptionReply(path);
-  });
+  const requests = setup(subscriptionsUrl, true, subscriptionReply);
   expect(await screen.findByRole('link', { name: 'engineering' })).toBeVisible();
-  await waitFor(() => expect(requestedFilters).toEqual(['this.id in ["granite"]']));
+  expect(requests).not.toContain(`${modelsRpc}/List`);
   expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+});
+
+it('blocks provider model deletion when subscriptions use Fulfillment', async () => {
+  const user = userEvent.setup();
+  apiRouting = '{"subscriptions":"fulfillment"}';
+  const provider = `${consolePrefix}/ai_grid.v1.Models`;
+  const requests = setup(`${modelsUrl}/widget`, true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    if (path === `${provider}/Get`) {
+      return Response.json({ object: { id: 'widget', metadata: { name: 'widget', version: 2 } } });
+    }
+    return unexpectedRequest(path);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Actions for widget' }));
+  expect(screen.getByRole('menuitem', { name: 'Edit' })).not.toHaveAttribute('aria-disabled', 'true');
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  const confirmation = await screen.findByRole('dialog', { name: 'Delete model?' });
+  const remove = within(confirmation).getByRole('button', { name: 'Delete' });
+  expect(remove).toHaveAttribute('aria-disabled', 'true');
+  expect(within(confirmation).queryByRole('textbox')).not.toBeInTheDocument();
+  await user.click(remove);
+  expect(requests.some((path) => path.endsWith('.Models/Delete') || path.endsWith('.Subscriptions/List'))).toBe(false);
 });
