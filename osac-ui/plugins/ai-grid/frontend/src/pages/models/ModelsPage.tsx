@@ -60,7 +60,7 @@ export const ModelsPage: React.FC = () => {
   const clusterList = useClusterList();
   const clusters = clusterList.data;
   const { user } = useConsoleSession();
-  const { modelsPath, modelDeployPath, modelViewPath, modelEditPath, showSkeleton = false } = useCatalogPages();
+  const { modelDeployPath, modelViewPath, modelEditPath, showSkeleton = false } = useCatalogPages();
   const canWrite = !!user?.isProviderAdmin;
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<{ index: number; direction: 'asc' | 'desc' }>({

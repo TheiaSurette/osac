@@ -264,9 +264,12 @@ const SaveDeployModel = () => {
 };
 
 it('links a write notification for the model named deploy to its details', async () => {
+  vi.stubEnv('VITE_AI_GRID_FULFILLMENT_MODELS', undefined);
   setup('/extensions/ai-grid/organizations', true, modelReply('deploy'), <SaveDeployModel />);
   await screen.findByText('Page not found');
   await userEvent.click(screen.getByRole('button', { name: 'Save deploy model' }));
 
-  expect(await screen.findByRole('link', { name: 'View model' })).toHaveAttribute('href', `${modelsUrl}/view/deploy`);
+  await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'deploy' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/deploy`);
 });
