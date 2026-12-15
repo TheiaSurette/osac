@@ -34,6 +34,8 @@ import { isUnknownOutcome } from './unknownOutcome';
 import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } from './useBackgroundWrites';
 import { useNotifications } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
+import { Subscriptions as FulfillmentSubscriptions } from '../gen-fulfillment/osac/public/v1/subscriptions_service_pb';
+import { FULFILLMENT_SUBSCRIPTION_CATALOG_KEY } from '../pages/subscriptions/subscriptionReadTransport';
 import { modelFields, subscriptionFields } from './writeFields';
 import {
   failedText,
@@ -573,6 +575,11 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           void queryClient.invalidateQueries({ queryKey: FULFILLMENT_MODEL_CATALOG_KEY });
           void queryClient.invalidateQueries({
             queryKey: createConnectQueryKey({ schema: FulfillmentModels, cardinality: undefined }),
+          });
+        } else if (target.subject === 'subscription') {
+          void queryClient.invalidateQueries({ queryKey: FULFILLMENT_SUBSCRIPTION_CATALOG_KEY });
+          void queryClient.invalidateQueries({
+            queryKey: createConnectQueryKey({ schema: FulfillmentSubscriptions, cardinality: undefined }),
           });
         }
         return;

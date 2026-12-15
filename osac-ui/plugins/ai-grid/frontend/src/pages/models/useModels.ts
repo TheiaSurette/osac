@@ -30,7 +30,7 @@ import { useLoadOptions, useLoaded, type Loaded } from '../clusters/useClusters'
 import type { ModelDraft } from './modelDraft';
 import { createRequestOf, updateRequestOf, type ModelInput } from './modelRequests';
 import { changingOf, titleOf, toModelView, type ModelView } from './modelView';
-import { useSubscriptionReadTransport } from '../subscriptions/subscriptionReadTransport';
+import { useSharedCatalogSource, useSubscriptionReadTransport } from '../subscriptions/subscriptionReadTransport';
 import { useFulfillmentSubscriptionList } from '../subscriptions/useFulfillmentSubscriptionReads';
 import { useModelReadTransport, useModelWriteTransport } from './modelReadTransport';
 import { fulfillmentCreateRequestOf, loadFulfillmentPlacementClusters } from './fulfillmentModelCreate';
@@ -244,11 +244,12 @@ export const usingModelFilter = (id: string) =>
 /** The subscriptions that use the model, from Subscriptions/List; loaded once. */
 export const useSubscriptionsUsingModel = (id: string): Loaded<Subscription[]> => {
   const transport = useSubscriptionReadTransport();
+  const sharedCatalog = useSharedCatalogSource();
   const filter = usingModelFilter(id);
   const provider = useLoaded(
-    useQuery(listSubscriptions, transport ? skipToken : { filter }, { retry: false }),
+    useQuery(listSubscriptions, transport || !sharedCatalog ? skipToken : { filter }, { retry: false }),
     subscriptionItems,
   );
-  const fulfillment = useFulfillmentSubscriptionList(transport, filter);
-  return transport ? fulfillment : provider;
+  const fulfillment = useFulfillmentSubscriptionList(sharedCatalog ? transport : undefined, filter);
+  return sharedCatalog ? (transport ? fulfillment : provider) : { ...provider, loaded: true };
 };

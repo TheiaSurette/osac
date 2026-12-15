@@ -62,12 +62,17 @@ export const useSubscriptionModels = (initialModels: SubscriptionModelEntry[] = 
   const allModelsHaveRateLimits = models.every((m) => m.unlimited || m.tokenRateLimits.length > 0);
   const editingModel = editLimitsTarget != null ? models[editLimitsTarget] : null;
 
-  const handleAddModels = useCallback((selected: ModelView[]) => {
-    setModels((prev) => [
-      ...prev,
-      ...selected.filter((model) => !prev.some((m) => entryModelId(m) === model.id)).map(newEntry),
-    ]);
-  }, []);
+  const handleAddModels = useCallback(
+    (selected: ModelView[]) => {
+      setModels((prev) => [
+        ...prev,
+        ...selected
+          .filter((model) => !prev.some((m) => entryModelId(m) === model.id))
+          .map((model) => initialModels.find((entry) => entryModelId(entry) === model.id) ?? newEntry(model)),
+      ]);
+    },
+    [initialModels],
+  );
 
   const handleRemoveModel = useCallback((index: number) => {
     setModels((prev) => prev.filter((_, i) => i !== index));
@@ -83,6 +88,13 @@ export const useSubscriptionModels = (initialModels: SubscriptionModelEntry[] = 
     },
     [models],
   );
+
+  const setUnlimited = (index: number, unlimited: boolean) =>
+    setModels((previous) =>
+      previous.map((entry, i) =>
+        i === index ? { ...entry, unlimited, tokenRateLimits: unlimited ? [] : entry.tokenRateLimits } : entry,
+      ),
+    );
 
   const handleSaveRateLimits = useCallback(
     (rateLimits: TokenLimit[]) => {
@@ -111,6 +123,7 @@ export const useSubscriptionModels = (initialModels: SubscriptionModelEntry[] = 
     handleRemoveModel,
     handleRemoveModels,
     handleSaveRateLimits,
+    setUnlimited,
     handleCloseRateLimitsModal,
   };
 };

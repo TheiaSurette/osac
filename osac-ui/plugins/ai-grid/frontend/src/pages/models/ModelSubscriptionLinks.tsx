@@ -7,14 +7,19 @@ import { getSubscriptionViewUrl } from '../../utilities/maasGovernanceNavigation
 import { useCatalogPages } from '../catalogPages';
 import { displayNameOf } from './modelView';
 import { useSubscriptionsUsingModel } from './useModels';
+import { useSharedCatalogSource } from '../subscriptions/subscriptionReadTransport';
 
 export const ModelSubscriptionLinks = ({ modelId }: { modelId: string }) => {
   const { subscriptionsPath } = useCatalogPages();
   const { data, loaded, error, refresh } = useSubscriptionsUsingModel(modelId);
 
+  const sharedCatalog = useSharedCatalogSource();
+
   return (
     <DetailsSection title="Subscriptions">
-      {!loaded ? (
+      {!sharedCatalog ? (
+        <SectionEmptyState title="Models and subscriptions use different sources" />
+      ) : !loaded ? (
         <Spinner size="sm" aria-label="Loading subscriptions" />
       ) : error ? (
         <LoadFailedAlert object="subscriptions" error={error} onRetry={() => void refresh()} isCompact />

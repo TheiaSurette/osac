@@ -31,7 +31,11 @@ import {
 } from './subscriptionText';
 import { displayNameOf } from '../models/modelView';
 import { useSubscription } from './useSubscriptions';
-import { useSubscriptionReadTransport } from './subscriptionReadTransport';
+import {
+  useSharedCatalogSource,
+  useSubscriptionReadTransport,
+  useSubscriptionWriteTransport,
+} from './subscriptionReadTransport';
 import { OrganizationName } from './OrganizationName';
 import { SubscriptionDetailsSection } from './viewSubscription/SubscriptionDetailsSection';
 import { SubscriptionGroupsSection } from './viewSubscription/SubscriptionGroupsSection';
@@ -85,7 +89,9 @@ export const ViewSubscriptionPage: React.FC = () => {
   const { user } = useConsoleSession();
   const { subscriptionsPath, modelViewPath } = useCatalogPages();
   const fulfillment = !!useSubscriptionReadTransport();
-  const canWrite = !!user?.isProviderAdmin && !fulfillment;
+  const sharedCatalog = useSharedCatalogSource();
+  const writeTransport = useSubscriptionWriteTransport();
+  const canWrite = !!user?.isProviderAdmin && sharedCatalog && (!fulfillment || !!writeTransport);
   const subscription = info?.object;
   const title = subscription ? displayNameOf(subscription) : id;
   const backUrl = getBackUrl(location.state, subscriptionsPath);
@@ -144,7 +150,7 @@ export const ViewSubscriptionPage: React.FC = () => {
               key: refKey(ref),
               title: refTitleOf(ref),
               name: ref.name,
-              ...(ref.modelId && { link: modelViewPath(ref.modelId) }),
+              ...(sharedCatalog && ref.modelId && { link: modelViewPath(ref.modelId) }),
               ...registrationStatusOf(info.modelRegistrations, ref),
               tokenRateLimits: toTokenLimits(ref.tokenRateLimits),
               unlimited: ref.unlimited,

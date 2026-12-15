@@ -22,7 +22,7 @@ type Props = {
   /** The models, for each ref's clusters, display name and description. */
   models: ModelView[];
   modelsState: ModelsState;
-  modelViewPath: (id: string) => string;
+  modelViewPath?: (id: string) => string;
 };
 
 /** Where the model is deployed: the clusters its placement chose, by name (status.placement.selected_clusters). */
@@ -86,7 +86,11 @@ export const ExpandedModelsPanel: React.FC<Props> = ({ modelRefs, models, models
                 <TableRowTitleDescription
                   title={
                     <Flex spaceItems={{ default: 'spaceItemsSm' }} alignItems={{ default: 'alignItemsCenter' }}>
-                      {ref.modelId ? <Link to={modelViewPath(ref.modelId)}>{title}</Link> : <strong>{title}</strong>}
+                      {ref.modelId && modelViewPath ? (
+                        <Link to={modelViewPath(ref.modelId)}>{title}</Link>
+                      ) : (
+                        <strong>{title}</strong>
+                      )}
                       {description && (
                         <Popover headerContent={title} bodyContent={description}>
                           <Button

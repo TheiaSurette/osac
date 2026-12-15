@@ -151,6 +151,12 @@ export const READY_MINUTES = 30;
 /** The info entry while the write is out: the form left before the backend answered. */
 export const pendingText = (t: WriteTarget): Text => {
   const s = subjects[t.subject];
+  if (t.origin === 'fulfillment' && t.subject === 'subscription') {
+    return {
+      title: t.op === 'delete' ? `Deleting subscription ${t.name}` : `Saving subscription ${t.name}`,
+      message: 'The public API has yet to confirm the result.',
+    };
+  }
   if (t.op === 'delete') {
     return { title: `Deleting ${s.object} ${t.name}`, message: "You'll be notified when it's deleted from Git." };
   }
@@ -179,6 +185,14 @@ const nextStep = (t: WriteTarget): string => {
 /** The write is confirmed: saved to Git (or deleted from it), on the fast path and the read-back alike. */
 export const succeededText = (t: WriteTarget): Text => {
   if (t.subject === 'cluster') return clusterSavedText(t);
+  if (t.origin === 'fulfillment' && t.subject === 'subscription') {
+    if (t.op === 'delete') return { title: `Deletion requested for subscription ${t.name}` };
+    return {
+      title: t.op === 'update' ? `Changes to subscription ${t.name} saved` : `Subscription ${t.name} saved`,
+      message: 'Check the subscription details for its status.',
+      actions: [viewAction(t)],
+    };
+  }
   const s = subjects[t.subject];
   const title =
     t.op === 'delete'
