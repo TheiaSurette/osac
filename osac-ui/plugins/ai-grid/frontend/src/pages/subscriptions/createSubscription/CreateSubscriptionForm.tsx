@@ -222,10 +222,7 @@ export const CreateSubscriptionForm: React.FC<Props> = ({
   const [inferencePriority, setInferencePriority] = useState(initial?.spec?.inferencePriority);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(draft?.error ?? null);
-  // The subscription an earlier submit from this form created, when a later submit with the same
-  // request_token but other values gets AlreadyExists (backend PR 89): named and linked in plain
-  // words instead of the backend's message.
-  const [createdEarlier, setCreatedEarlier] = useState<string | null>(null);
+  const [conflictingId, setConflictingId] = useState<string | null>(null);
 
   const [initialModels] = useState<SubscriptionModelEntry[]>(() =>
     initial ? buildInitialModels(initial, availableModels, !!subscription) : [],
@@ -375,6 +372,7 @@ export const CreateSubscriptionForm: React.FC<Props> = ({
     }
     setIsSubmitting(true);
     setSubmitError(null);
+    setConflictingId(null);
     // The whole spec: what the form edits, and as loaded what it doesn't (users, token metadata,
     // inference priority, guardrails), because the provider mask names spec as a whole.
     const loaded = subscription?.spec;
@@ -439,9 +437,11 @@ export const CreateSubscriptionForm: React.FC<Props> = ({
       const error = describeError(e);
       const taken =
         !isEditing && e instanceof ConnectError && e.code === Code.AlreadyExists
-          ? /request_token already created Subscription "([^"]+)"/.exec(e.rawMessage)?.[1]
+          ? publicWrites
+            ? nameDescData.k8sName.value
+            : /request_token already created Subscription "([^"]+)"/.exec(e.rawMessage)?.[1]
           : undefined;
-      setCreatedEarlier(taken ?? null);
+      setConflictingId(taken ?? null);
       setSubmitError(
         error.kind === 'notAvailable'
           ? `${isEditing ? 'Saving' : 'Creating'} subscriptions is not available on this AI grid backend.`
@@ -744,11 +744,13 @@ export const CreateSubscriptionForm: React.FC<Props> = ({
 
         {submitError && (
           <Alert variant="danger" isInline title={`Unable to ${isEditing ? 'update' : 'create'} subscription`}>
-            {createdEarlier ? (
+            {conflictingId ? (
               <>
-                An earlier submit from this form already created subscription{' '}
-                <Link to={getSubscriptionViewUrl(createdEarlier, subscriptionsPath)}>{createdEarlier}</Link>. Open it,
-                or start a new create.
+                {publicWrites ? 'Subscription ' : 'An earlier submit from this form already created subscription '}
+                <Link to={getSubscriptionViewUrl(conflictingId, subscriptionsPath)}>{conflictingId}</Link>
+                {publicWrites
+                  ? ' already exists. Enter a different resource name.'
+                  : '. Open it, or start a new create.'}
               </>
             ) : (
               submitError
