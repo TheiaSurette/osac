@@ -26,6 +26,7 @@ const clusterPages = { listPath: pluginSectionPath('clusters'), title: 'Grid clu
 const catalogPages = {
   ...pluginModelPaths,
   modelsPath: pluginSectionPath('models'),
+  modelMapPath: OVERVIEW_PATH,
   subscriptionsPath: pluginSectionPath('subscriptions'),
   showSkeleton: true,
 };
@@ -62,6 +63,9 @@ const MonitoringPage = lazy(() =>
   import('../pages/monitoring/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
 );
 const OverviewPage = lazy(() => import('./OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const ClusterOverviewPage = import.meta.env.DEV
+  ? lazy(() => import('./OverviewPage').then((m) => ({ default: m.ClusterOverviewPage })))
+  : OverviewPage;
 const ClustersPage = lazy(() => import('../pages/clusters/ClustersPage').then((m) => ({ default: m.ClustersPage })));
 const ClusterDetailsPage = lazy(() =>
   import('../pages/clusters/ClusterDetailsPage').then((m) => ({ default: m.ClusterDetailsPage })),
@@ -172,7 +176,10 @@ const ConfiguredRoutes = () => {
             <Suspense fallback={<PageLoading label="Loading page" />}>
               <Routes>
                 <Route index element={<PluginRedirect to={OVERVIEW_PATH} />} />
-                <Route path={pluginSections.overview} element={<OverviewPage />} />
+                <Route
+                  path={pluginSections.overview}
+                  element={fulfillmentModelsEnabled ? <ClusterOverviewPage /> : <OverviewPage />}
+                />
                 <Route
                   path={pluginSections.monitoring}
                   element={<MonitoringPage service={pluginConsoleService} persesApiPrefix={PLUGIN_PERSES_API} />}

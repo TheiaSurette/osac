@@ -1,12 +1,12 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { type InitialEntry, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { focusManager } from '@tanstack/react-query';
 
+import { notificationsKey, watchesKey } from '../notifications/storageKeys';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { useNotifications } from '../notifications/useNotifications';
-import { watchesKey } from '../notifications/storageKeys';
 import AIGridContextProvider from './AIGridContextProvider';
 import AIGridRoutes from './AIGridRoutes';
 
@@ -16,12 +16,13 @@ const modelsRpc = '/api/fulfillment/osac.public.v1.Models';
 const consolePrefix = '/api/plugin/ai-grid-provider-console';
 const userPath = `${consolePrefix}/api/v1/user`;
 const configPath = `${consolePrefix}/api/v1/config`;
+const fulfillmentRouting = '{"models":"fulfillment"}';
 let apiRouting: string | undefined;
 
 const setup = (
-  path: string,
+  path: InitialEntry,
   isProviderAdmin: boolean,
-  reply: (path: string, init?: RequestInit) => Response,
+  reply: (path: string, init?: RequestInit) => Response | Promise<Response>,
   children?: React.ReactNode,
   observeConfig = false,
 ) => {
@@ -71,7 +72,7 @@ const unexpectedRequest = (path: string): never => {
 };
 
 beforeEach(() => {
-  apiRouting = '{"models":"fulfillment"}';
+  apiRouting = undefined;
 });
 
 afterEach(() => {
@@ -86,6 +87,7 @@ it.each([
   ['MODEL_PHASE_FAILED', 3, 'Failed'],
   ['MODEL_PHASE_PARTIALLY_AVAILABLE', 4, 'Partially ready'],
 ])('renders %s on the Fulfillment list and detail pages', async (jsonPhase, wireNumber, label) => {
+  apiRouting = fulfillmentRouting;
   const model = {
     id: 'draft-model',
     spec: { model: { uri: 'hf://example/model' }, baseRefs: ['default'] },
@@ -115,7 +117,6 @@ it.each([
 
 it('uses the existing AI Grid Models API by default', async () => {
   const listPath = `${consolePrefix}/ai_grid.v1.Models/List`;
-  apiRouting = undefined;
   const requests = setup(modelsUrl, true, (path) => {
     if (path === listPath) return Response.json({ items: [{ id: 'fake-model' }] });
     if (path === `${consolePrefix}/ai_grid.v1.Clusters/List`) return Response.json({ items: [] });
@@ -129,7 +130,6 @@ it('uses the existing AI Grid Models API by default', async () => {
 });
 
 it('selects Models at runtime without a build-time setting', async () => {
-  apiRouting = undefined;
   const requests = setup(
     modelsUrl,
     true,
@@ -179,14 +179,13 @@ it('reconciles a provider operation and rolls back a paused Models switch before
   const requests = setup(
     modelsUrl,
     true,
-    (path, init) => {
+    async (path, init) => {
       if (path === configPath) return Response.json({ data: { apiRouting: JSON.stringify(routing) } });
       if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'fulfillment-only' }] });
       if (path === `${provider}/Get`) return Response.json({ object: providerModel });
       if (path === `${provider}/List`) return Response.json({ items: exists ? [providerModel] : [] });
       if (path === `${provider}/Delete`) {
-        if (!ArrayBuffer.isView(init?.body)) throw new Error('Expected a JSON Connect request.');
-        writes.push(new TextDecoder().decode(init.body));
+        writes.push(await new Response(init?.body).text());
         exists = false;
         return Response.json({});
       }
@@ -222,7 +221,6 @@ it('reconciles a provider operation and rolls back a paused Models switch before
 });
 
 it('keeps writes blocked after an operator cannot verify a pending outcome at its origin', async () => {
-  apiRouting = undefined;
   const provider = `${consolePrefix}/ai_grid.v1.Models`;
   let deny = true;
   window.sessionStorage.setItem(
@@ -268,6 +266,7 @@ it('keeps writes blocked after an operator cannot verify a pending outcome at it
 });
 
 it('shows Fulfillment permission denial without falling back to AI Grid Models', async () => {
+  apiRouting = fulfillmentRouting;
   const requests = setup(modelsUrl, true, (path) => {
     if (path === `${modelsRpc}/List`) {
       return Response.json({ code: 'permission_denied', message: 'Cloud Provider Admin required' }, { status: 403 });
@@ -280,6 +279,7 @@ it('shows Fulfillment permission denial without falling back to AI Grid Models',
 });
 
 it('shows Fulfillment detail denial without falling back to AI Grid Models', async () => {
+  apiRouting = fulfillmentRouting;
   const requests = setup(modelsUrl, true, (path) => {
     if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'draft-model' }] });
     if (path === `${modelsRpc}/Get`) {
@@ -303,6 +303,7 @@ it('denies a tenant user before any Models request', async () => {
 it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUrl}/edit/draft-model`])(
   'shows not found at %s without redirecting or making a Models request',
   async (path) => {
+    apiRouting = fulfillmentRouting;
     const requests = setup(path, true, unexpectedRequest);
 
     expect(await screen.findByText('Page not found')).toBeVisible();
@@ -324,7 +325,6 @@ const modelReply = (id: string) => (path: string) => {
 };
 
 it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', async (id) => {
-  apiRouting = undefined;
   const path = `${modelsUrl}/view/${id}`;
   setup(path, true, modelReply(id));
 
@@ -333,7 +333,6 @@ it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', asyn
 });
 
 it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', async (id) => {
-  apiRouting = undefined;
   const path = `${modelsUrl}/edit/${id}`;
   setup(path, true, modelReply(id));
 
@@ -343,7 +342,6 @@ it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', asyn
 });
 
 it('opens the creation wizard at the canonical deploy path', async () => {
-  apiRouting = undefined;
   setup(`${modelsUrl}/deploy`, true, modelReply('deploy'));
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Deploy model' })).toBeVisible();
@@ -410,7 +408,7 @@ const RaiseWriteResults = () => {
 };
 
 it('opens notification history from toast overflow and the persistent badge', async () => {
-  setup('/extensions/ai-grid/organizations', true, unexpectedRequest, <RaiseWriteResults />);
+  setup('/extensions/ai-grid/clusters', true, modelReply('deploy'), <RaiseWriteResults />);
   const badge = await screen.findByRole('button', { name: 'AI grid notifications' });
   await userEvent.click(screen.getByRole('button', { name: 'Raise write results' }));
   await userEvent.click(screen.getByRole('button', { name: 'View 1 more notification' }));
@@ -439,12 +437,144 @@ const SaveDeployModel = () => {
 };
 
 it('links a write notification for the model named deploy to its details', async () => {
-  apiRouting = undefined;
-  setup('/extensions/ai-grid/organizations', true, modelReply('deploy'), <SaveDeployModel />);
-  await screen.findByText('Page not found');
+  setup('/extensions/ai-grid/clusters', true, modelReply('deploy'), <SaveDeployModel />);
+  await screen.findByRole('heading', { level: 1, name: 'Grid clusters' });
   await userEvent.click(screen.getByRole('button', { name: 'Save deploy model' }));
 
   await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
   expect(await screen.findByRole('heading', { level: 1, name: 'deploy' })).toBeVisible();
   expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/deploy`);
+});
+
+it.each([
+  ['/models/deploy', 'View model', 'deploy'],
+  ['/extensions/ai-grid/models/widget', 'View model', 'widget'],
+  ['/extensions/ai-grid/models/view/widget', 'Open model', 'widget'],
+])('opens the stored history action %s after reload', async (to, title, id) => {
+  sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'old-write',
+        title: 'Model saved to Git',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: true,
+        actions: [{ title, to: `${to}?tab=deployment#details` }],
+      },
+    ]),
+  );
+  setup('/extensions/ai-grid/clusters', true, modelReply(id));
+  await userEvent.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
+  await userEvent.click(within(history).getByRole('button', { name: title }));
+
+  expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/${id}?tab=deployment#details`);
+});
+
+const subscriptionsUrl = '/extensions/ai-grid/subscriptions';
+const subscriptionViewUrl = `${subscriptionsUrl}/view/engineering`;
+const engineering = {
+  id: 'engineering',
+  metadata: { version: 5 },
+  spec: {
+    owner: { groups: ['engineering'] },
+    organization: { id: 'customer-id' },
+    modelRefs: [{ name: 'granite', modelId: 'granite', tokenRateLimits: [{ limit: '1000', window: '1h' }] }],
+  },
+};
+const subscriptionReply = (path: string) => {
+  if (path === `${consolePrefix}/ai_grid.v1.Models/List`) return Response.json({ items: [{ id: 'granite' }] });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [engineering] });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Get`) return Response.json({ object: engineering });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Update`) return Response.json({ object: engineering });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Delete`) return Response.json({});
+  if (path === `${consolePrefix}/ai_grid.v1.Tenants/List`) {
+    return Response.json({ items: [{ id: 'customer-id', metadata: { name: 'Customer account' } }] });
+  }
+  return unexpectedRequest(path);
+};
+
+it.each([
+  '/organizations',
+  '/clusters',
+  '/extensions/ai-grid/subscriptions/view/other',
+  '//customer.invalid/engineering',
+])('ignores unsupported subscription return destination %s', async (returnTo) => {
+  setup({ pathname: `${subscriptionsUrl}/edit/engineering`, state: { returnTo } }, true, subscriptionReply);
+  await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Subscriptions' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionsUrl);
+});
+
+it.each([subscriptionsUrl, subscriptionViewUrl])('returns to %s on edit cancel or save', async (origin) => {
+  const user = userEvent.setup();
+  const url = `${origin}?show=active#engineering`;
+  setup(url, true, subscriptionReply);
+
+  const edit = async () => {
+    await user.click(await screen.findByRole('button', { name: 'Actions for engineering' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    await screen.findByRole('heading', { level: 1, name: 'Edit engineering' });
+  };
+
+  await edit();
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.getByLabelText('Current path').textContent).toBe(url));
+  await edit();
+  await user.type(await screen.findByRole('textbox', { name: 'Description' }), 'Updated description');
+  const save = screen.getByRole('button', { name: 'Save changes' });
+  expect(save).toBeEnabled();
+  await user.click(save);
+  await waitFor(() => expect(screen.getByLabelText('Current path').textContent).toBe(url));
+  await user.click(await screen.findByRole('button', { name: 'View subscription' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'engineering' })).toBeVisible();
+
+  cleanup();
+  setup(subscriptionsUrl, true, subscriptionReply);
+  await user.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
+  await user.click(within(history).getByRole('button', { name: 'View subscription' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'engineering' })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionViewUrl);
+});
+
+it.each(['list', 'details'])('returns to the plugin list after deletion from %s', async (from) => {
+  const user = userEvent.setup();
+  const url = `${subscriptionsUrl}?show=active#engineering`;
+  let removed = false;
+  setup(url, true, (path) => {
+    if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/Delete`) removed = true;
+    if (removed && path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [] });
+    return subscriptionReply(path);
+  });
+
+  if (from === 'details') await user.click(await screen.findByRole('link', { name: 'engineering' }));
+  await user.click(await screen.findByRole('button', { name: 'Actions for engineering' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Delete subscription?' });
+  await user.type(within(dialog).getByRole('textbox'), 'engineering');
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+  expect(await screen.findByText('No subscriptions')).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(url);
+});
+
+it('opens a model’s referencing subscription and shows the customer as plain text', async () => {
+  const user = userEvent.setup();
+  setup(`${modelsUrl}/view/granite`, true, (path) =>
+    path.includes('Subscriptions/') || path.includes('Tenants/')
+      ? subscriptionReply(path)
+      : modelReply('granite')(path),
+  );
+
+  await user.click(await screen.findByRole('button', { name: 'Actions for granite' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Delete model?' });
+  await user.click(await within(dialog).findByRole('link', { name: 'engineering' }));
+
+  expect(await screen.findByText('Customer account', { exact: true })).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Customer account' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Current path').textContent).toBe(subscriptionViewUrl);
 });

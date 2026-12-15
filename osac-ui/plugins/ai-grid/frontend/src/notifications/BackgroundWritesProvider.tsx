@@ -30,7 +30,7 @@ import { isObject, readRecords, removeRecords, writeRecords } from './sessionRec
 import { draftsKey, watchesKey } from './storageKeys';
 import { isUnknownOutcome } from './unknownOutcome';
 import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } from './useBackgroundWrites';
-import { type NotificationLink, useNotifications, type NotifyInput } from './useNotifications';
+import { useNotifications } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
 import { modelFields, subscriptionFields } from './writeFields';
 import { failedText, pendingText, succeededText, type WriteSubject, type WriteTarget } from './writeText';
@@ -241,7 +241,6 @@ type Props = {
    * and when it changes the previous user's watches stop and leave the tab.
    */
   owner?: string;
-  mapActionPath?: (action: NotificationLink) => string;
   recoveryPolicy?: { canReplayCreate: (subject: WriteSubject) => boolean };
   /** Resolves when the form has waited long enough (FORM_WAIT_MS); a test ends it itself. */
   formWait?: (signal: AbortSignal) => Promise<void>;
@@ -253,24 +252,13 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   children,
   storage,
   owner,
-  mapActionPath,
   recoveryPolicy,
   formWait = defaultFormWait,
   now = Date.now,
 }) => {
   const transport = useTransport();
   const queryClient = useQueryClient();
-  const { notify: addNotification } = useNotifications();
-  const notify = useCallback(
-    (input: NotifyInput) => {
-      if (!mapActionPath || !input.actions) return addNotification(input);
-      return addNotification({
-        ...input,
-        actions: input.actions.map((action) => ({ ...action, to: mapActionPath(action) })),
-      });
-    },
-    [addNotification, mapActionPath],
-  );
+  const { notify } = useNotifications();
   const { registerNotification, unregisterNotification } = useNotificationWatcher();
   // Every watch this provider holds, in memory; storage only mirrors it for a reload.
   const records = useRef<WatchRecord[]>([]);
@@ -631,7 +619,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
         inFlight.current.clear();
         records.current = [];
         drafts.current = [];
-        removeRecords(storage, watchesKey(previous));
+        if (!recoveryPolicy) removeRecords(storage, watchesKey(previous));
         removeRecords(storage, draftsKey(previous));
       }
       if (owner !== undefined) {
@@ -656,7 +644,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
       for (const key of watching) unregisterNotification(key);
       watching.clear();
     };
-  }, [owner, storage, save, startWatch, unregisterNotification]);
+  }, [owner, storage, save, startWatch, unregisterNotification, recoveryPolicy]);
 
   const submitWrite = useCallback<BackgroundWritesValue['submitWrite']>(
     async ({ draft, ...target }, send, idOf) => {
