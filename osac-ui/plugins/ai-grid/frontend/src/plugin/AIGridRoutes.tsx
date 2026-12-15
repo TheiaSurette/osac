@@ -127,8 +127,7 @@ const RouteTransports = ({ children, routing }: PropsWithChildren<{ routing: Api
 
 const ConfiguredRoutes = () => {
   const { configError, reloadConfig } = useConsoleSession();
-  const location = useLocation();
-  const { pathname, search } = location;
+  const { pathname, search } = useLocation();
   const routing = usePluginRouting();
   if (configError) {
     return (
@@ -166,27 +165,14 @@ const ConfiguredRoutes = () => {
       : undefined;
   const params = new URLSearchParams(search);
   const source = catalog && params.get(catalog.sourceKey);
-  if (catalog && source !== null) {
-    if (source !== routing[catalog.group]) {
-      return (
-        <PageSection>
-          <FullPageState title={`This ${catalog.object} link uses a different API`}>
-            Select the originating {catalog.name} API to use this link.{' '}
-            <Link to={catalog.root}>Go to {catalog.name}</Link>
-          </FullPageState>
-        </PageSection>
-      );
-    }
-    const query = search
-      .slice(1)
-      .split('&')
-      .filter((value) => !value.startsWith(`${catalog.sourceKey}=`));
+  if (catalog && source !== null && source !== routing[catalog.group]) {
     return (
-      <Navigate
-        to={{ ...location, search: query.length ? `?${query.join('&')}` : '' }}
-        state={location.state}
-        replace
-      />
+      <PageSection>
+        <FullPageState title={`This ${catalog.object} link uses a different API`}>
+          Select the originating {catalog.name} API to use this link.{' '}
+          <Link to={catalog.root}>Go to {catalog.name}</Link>
+        </FullPageState>
+      </PageSection>
     );
   }
 
