@@ -68,7 +68,8 @@ IDs. The selector and Monitoring keep provider organization IDs for subscription
 writes and dashboard filters. The console never matches names or domains to infer
 a mapping. Subscription customer links require an authorized public Get for the
 mapped tenant. Production remains on provider Tenants until deployment checks
-verify access, identity mapping, and subscriber inference.
+verify access, identity mapping, and subscriber inference. See the
+[tenant migration verification runbook](tools/tenant-migration/README.md).
 
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator
