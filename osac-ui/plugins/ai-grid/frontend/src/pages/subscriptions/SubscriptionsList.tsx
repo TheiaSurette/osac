@@ -8,7 +8,7 @@
 import { useOrganizationDirectory } from '../organizations/tenantDirectory';
 import { useCallback, useMemo, useState } from 'react';
 import { Alert, AlertActionLink, Button, Stack, StackItem } from '@patternfly/react-core';
-import { Link } from 'react-router-dom';
+import { createPath, Link, useLocation } from 'react-router-dom';
 import { EmptyListState } from '../../components/states/EmptyListState';
 import { PageStateSection } from '../../components/states/PageStateSection';
 import { useConsoleSession } from '../../context/useConsoleSession';
@@ -32,6 +32,7 @@ export const SubscriptionsList: React.FC = () => {
   const { data: models, loaded: modelsLoaded, error: modelsError, refresh: refreshModels } = useModelsByIds(modelIds);
   const { data: organizations, known: organizationsKnown } = useOrganizationDirectory();
   const { user } = useConsoleSession();
+  const state = { returnTo: createPath(useLocation()) };
   const { subscriptionsPath, showSkeleton = false } = useCatalogPages();
   const canWrite = !!user?.isProviderAdmin;
   const refresh = useCallback(() => {
@@ -92,7 +93,9 @@ export const SubscriptionsList: React.FC = () => {
             canWrite && (
               <Button
                 variant="primary"
-                component={(props) => <Link {...props} to={getSubscriptionCreateUrl(subscriptionsPath)} />}
+                component={(props) => (
+                  <Link {...props} to={getSubscriptionCreateUrl(subscriptionsPath)} state={state} />
+                )}
                 data-testid="create-subscription-button"
               >
                 Create subscription

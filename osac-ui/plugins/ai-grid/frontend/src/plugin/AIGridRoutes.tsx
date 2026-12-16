@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo, type PropsWithChildren } from 'react';
 import { Alert, PageSection } from '@patternfly/react-core';
 import { TransportProvider } from '@connectrpc/connect-query';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { ServiceError } from '../api/ConsoleService';
 import { createConsoleTransport } from '../api/connect/transport';
 import { ByParams } from '../components/ByParams';
@@ -16,17 +16,20 @@ import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
 import { type ApiRouting, guardApiRouting } from './apiRouting';
+import { ensureHubAuth } from './ensureHubAuth';
 import FulfillmentTransportProvider from './FulfillmentTransportProvider';
-import { AI_GRID_PATH } from './pluginPaths';
+import { pluginModelPaths, pluginModelRoutes, pluginSectionPath, pluginSections } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
 import { usePluginRouting } from './pluginRoutingContext';
 
-const OVERVIEW_PATH = `${AI_GRID_PATH}/overview`;
-const clusterPages = { listPath: `${AI_GRID_PATH}/clusters`, title: 'Grid clusters', showSkeleton: true };
+const OVERVIEW_PATH = pluginSectionPath('overview');
+const clusterPages = { listPath: pluginSectionPath('clusters'), title: 'Grid clusters', showSkeleton: true };
 
 const catalogPages = {
-  modelsPath: `${AI_GRID_PATH}/models`,
-  subscriptionsPath: `${AI_GRID_PATH}/subscriptions`,
+  ...pluginModelPaths,
+  modelsPath: pluginSectionPath('models'),
+  modelMapPath: OVERVIEW_PATH,
+  subscriptionsPath: pluginSectionPath('subscriptions'),
   showSkeleton: true,
 };
 
@@ -73,6 +76,16 @@ const PluginNotFound = () => (
   </PageSection>
 );
 
+const PluginRedirect = ({ to }: { to: string }) => {
+  const { search, hash, state } = useLocation();
+  return <Navigate to={{ pathname: to, search, hash }} state={state} replace />;
+};
+
+const LegacyModelRedirect = ({ pathFor }: { pathFor: (id: string) => string }) => {
+  const { id } = useParams<'id'>();
+  return id ? <PluginRedirect to={pathFor(id)} /> : <PluginNotFound />;
+};
+
 const ProviderAdminRoutes = () => {
   const { user, userLoaded, userError, checkSession } = useConsoleSession();
 
@@ -97,7 +110,6 @@ const ProviderAdminRoutes = () => {
   if (!user.isProviderAdmin) {
     return <FullPageState title="No access">AI grid requires Cloud Provider Admin access.</FullPageState>;
   }
-
   return <ConfiguredRoutes key={user.username} />;
 };
 
@@ -147,7 +159,7 @@ const ConfiguredRoutes = () => {
       {routing.writesPaused.length > 0 && (
         <Alert isInline variant="warning" title={`Writes are paused for ${routing.writesPaused.join(', ')}`} />
       )}
-      {routing.models !== routing.subscriptions && pathname.startsWith(catalogPages.subscriptionsPath) && (
+      {routing.models !== routing.subscriptions && pathname.startsWith(pluginSectionPath('subscriptions')) && (
         <Alert isInline variant="warning" title="Subscription writes are paused">
           Model and subscription APIs must use the same service to save subscriptions.
         </Alert>
@@ -158,15 +170,21 @@ const ConfiguredRoutes = () => {
           <PageErrorBoundary resetKey={pathname}>
             <Suspense fallback={<PageLoading label="Loading page" />}>
               <Routes>
-                <Route index element={<Navigate to={OVERVIEW_PATH} replace />} />
-                <Route path="overview" element={<OverviewPage />} />
+                <Route index element={<PluginRedirect to={OVERVIEW_PATH} />} />
+                <Route path={pluginSections.overview} element={<OverviewPage />} />
                 <Route
-                  path="monitoring"
-                  element={<MonitoringPage service={pluginConsoleService} persesApiPrefix={PLUGIN_PERSES_API} />}
+                  path={pluginSections.monitoring}
+                  element={
+                    <MonitoringPage
+                      service={pluginConsoleService}
+                      persesApiPrefix={PLUGIN_PERSES_API}
+                      checkHubAuth={ensureHubAuth}
+                    />
+                  }
                 />
-                <Route path="clusters" element={<ClustersPage />} />
+                <Route path={pluginSections.clusters} element={<ClustersPage />} />
                 <Route
-                  path="clusters/:name"
+                  path={`${pluginSections.clusters}/:name`}
                   element={
                     <ByParams>
                       <ClusterDetailsPage />
@@ -175,11 +193,11 @@ const ConfiguredRoutes = () => {
                 />
                 {fulfillmentModelsEnabled ? (
                   <>
-                    <Route path="models" element={<FulfillmentModelsPage />} />
-                    <Route path="models/deploy" element={<PluginNotFound />} />
-                    <Route path="models/:id/edit" element={<PluginNotFound />} />
+                    <Route path={pluginSections.models} element={<FulfillmentModelsPage />} />
+                    <Route path={pluginModelRoutes.deploy} element={<PluginNotFound />} />
+                    <Route path={pluginModelRoutes.edit} element={<PluginNotFound />} />
                     <Route
-                      path="models/:id"
+                      path={pluginModelRoutes.view}
                       element={
                         <ByParams>
                           <FulfillmentModelDetailsPage />
@@ -189,10 +207,10 @@ const ConfiguredRoutes = () => {
                   </>
                 ) : (
                   <>
-                    <Route path="models" element={<ModelsPage />} />
-                    <Route path="models/deploy" element={<ModelWizard />} />
+                    <Route path={pluginSections.models} element={<ModelsPage />} />
+                    <Route path={pluginModelRoutes.deploy} element={<ModelWizard />} />
                     <Route
-                      path="models/:id"
+                      path={pluginModelRoutes.view}
                       element={
                         <ByParams>
                           <ModelDetailsPage />
@@ -200,7 +218,7 @@ const ConfiguredRoutes = () => {
                       }
                     />
                     <Route
-                      path="models/:id/edit"
+                      path={pluginModelRoutes.edit}
                       element={
                         <ByParams>
                           <ModelEditPage />
@@ -209,10 +227,10 @@ const ConfiguredRoutes = () => {
                     />
                   </>
                 )}
-                <Route path="subscriptions" element={<SubscriptionsPage />} />
-                <Route path="subscriptions/create" element={<CreateSubscriptionPage />} />
+                <Route path={pluginSections.subscriptions} element={<SubscriptionsPage />} />
+                <Route path={`${pluginSections.subscriptions}/create`} element={<CreateSubscriptionPage />} />
                 <Route
-                  path="subscriptions/edit/:id"
+                  path={`${pluginSections.subscriptions}/edit/:id`}
                   element={
                     <ByParams>
                       <EditSubscriptionPage />
@@ -220,11 +238,24 @@ const ConfiguredRoutes = () => {
                   }
                 />
                 <Route
-                  path="subscriptions/view/:id"
+                  path={`${pluginSections.subscriptions}/view/:id`}
                   element={
                     <ByParams>
                       <ViewSubscriptionPage />
                     </ByParams>
+                  }
+                />
+                <Route
+                  path={`${pluginSections.models}/*`}
+                  element={
+                    <Routes>
+                      <Route path=":id" element={<LegacyModelRedirect pathFor={pluginModelPaths.modelViewPath} />} />
+                      <Route
+                        path=":id/edit"
+                        element={<LegacyModelRedirect pathFor={pluginModelPaths.modelEditPath} />}
+                      />
+                      <Route path="*" element={<PluginNotFound />} />
+                    </Routes>
                   }
                 />
                 <Route path="*" element={<PluginNotFound />} />
