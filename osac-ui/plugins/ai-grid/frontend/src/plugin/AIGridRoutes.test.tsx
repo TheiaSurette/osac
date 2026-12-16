@@ -606,7 +606,9 @@ it.each([
   await userEvent.click(within(history).getByRole('button', { name: title }));
 
   expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
-  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/${id}?tab=deployment&model-api=provider#details`);
+  expect(screen.getByLabelText('Current path').textContent).toBe(
+    `${modelsUrl}/view/${id}?tab=deployment&model-api=provider#details`,
+  );
 });
 
 const subscriptionsUrl = '/extensions/ai-grid/subscriptions';
