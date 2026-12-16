@@ -12,11 +12,12 @@ import { ErrorState } from '../components/states/ErrorState';
 import { FullPageState } from '../components/states/FullPageState';
 import { NotFoundState } from '../components/states/NotFoundState';
 import { useConsoleSession } from '../context/useConsoleSession';
+import { SUBSCRIPTION_NOTIFICATION_SOURCE } from '../notifications/fulfillmentSubscriptionWatch';
 import { MODEL_NOTIFICATION_SOURCE } from '../notifications/fulfillmentModelWatch';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
-import { type ApiRouting, guardApiRouting } from './apiRouting';
+import { type ApiRouting, guardApiRouting, publicSubscriptionsWritable } from './apiRouting';
 import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { pluginModelPaths, pluginModelRoutes, pluginSectionPath, pluginSections } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
@@ -142,13 +143,34 @@ const ConfiguredRoutes = () => {
     );
   }
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
-  const source = new URLSearchParams(search).get(MODEL_NOTIFICATION_SOURCE);
   const modelRoot = pluginSectionPath('models');
-  if (source !== null && source !== routing.models && (pathname === modelRoot || pathname.startsWith(`${modelRoot}/`))) {
+  const subscriptionRoot = pluginSectionPath('subscriptions');
+  const isCatalogPath = (root: string) => pathname === root || pathname.startsWith(`${root}/`);
+  const catalog = isCatalogPath(modelRoot)
+    ? ({
+        group: 'models',
+        root: modelRoot,
+        sourceKey: MODEL_NOTIFICATION_SOURCE,
+        object: 'model',
+        name: 'Models',
+      } as const)
+    : isCatalogPath(subscriptionRoot)
+      ? ({
+          group: 'subscriptions',
+          root: subscriptionRoot,
+          sourceKey: SUBSCRIPTION_NOTIFICATION_SOURCE,
+          object: 'subscription',
+          name: 'Subscriptions',
+        } as const)
+      : undefined;
+  const params = new URLSearchParams(search);
+  const source = catalog && params.get(catalog.sourceKey);
+  if (catalog && source !== null && source !== routing[catalog.group]) {
     return (
       <PageSection>
-        <FullPageState title="This model link uses a different API">
-          Select the originating Models API to use this link. <Link to={modelRoot}>Go to Models</Link>
+        <FullPageState title={`This ${catalog.object} link uses a different API`}>
+          Select the originating {catalog.name} API to use this link.{' '}
+          <Link to={catalog.root}>Go to {catalog.name}</Link>
         </FullPageState>
       </PageSection>
     );
@@ -207,7 +229,8 @@ const ConfiguredRoutes = () => {
                 <Route
                   path={`${pluginSections.subscriptions}/create`}
                   element={
-                    routing.models !== routing.subscriptions ? (
+                    routing.models !== routing.subscriptions ||
+                    (routing.subscriptions === 'fulfillment' && !publicSubscriptionsWritable(routing)) ? (
                       <PluginNotFound />
                     ) : (
                       <CreateSubscriptionPage />
@@ -217,7 +240,8 @@ const ConfiguredRoutes = () => {
                 <Route
                   path={`${pluginSections.subscriptions}/edit/:id`}
                   element={
-                    routing.models !== routing.subscriptions ? (
+                    routing.models !== routing.subscriptions ||
+                    (routing.subscriptions === 'fulfillment' && !publicSubscriptionsWritable(routing)) ? (
                       <PluginNotFound />
                     ) : (
                       <ByParams>
