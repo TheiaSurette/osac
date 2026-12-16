@@ -81,6 +81,6 @@ jobs:
 
       - name: Check AI grid routes
         run: >-
-          pnpm test src/plugin/AIGridRoutes.test.tsx src/plugin/Overview.test.tsx
+          pnpm test --maxWorkers=2 src/plugin/AIGridRoutes.test.tsx src/plugin/Overview.test.tsx
           src/plugin/FulfillmentSubscriptions.test.tsx src/plugin/FulfillmentSubscriptionWrites.test.tsx
           src/plugin/FulfillmentSubscriptionWatches.test.tsx src/plugin/FulfillmentModelChanges.test.tsx

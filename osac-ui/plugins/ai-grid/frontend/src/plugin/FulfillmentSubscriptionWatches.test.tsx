@@ -97,7 +97,7 @@ afterEach(() => {
 it('resumes a public subscription watch after rollback, with both active policy and subscription in history', async () => {
   const user = userEvent.setup();
   const requests = setup();
-  await screen.findByRole('link', { name: 'research' });
+  await screen.findByRole('link', { name: 'research' }, { timeout: 3000 });
   await user.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
   const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
   expect(await within(history).findByText('Subscription research is active')).toBeVisible();

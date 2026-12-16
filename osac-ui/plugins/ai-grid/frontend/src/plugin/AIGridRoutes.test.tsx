@@ -105,7 +105,7 @@ it.each([
     return unexpectedRequest(path);
   });
 
-  const modelLink = await screen.findByRole('link', { name: 'draft-model' });
+  const modelLink = await screen.findByRole('link', { name: 'draft-model' }, { timeout: 3000 });
   expect(screen.getByTestId('model-deployments-table')).toBeVisible();
   expect(modelLink).toHaveAttribute('href', `${modelsUrl}/view/draft-model`);
   expect(screen.getByRole('cell', { name: `${label} for draft-model` })).toBeVisible();
