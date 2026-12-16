@@ -61,16 +61,20 @@ details, and subscription selectors through the OSAC `/api/fulfillment` proxy.
 The same switch enables model deployment and editing against public Fulfillment
 fixtures. The plugin pauses subscription writes and model deletion while Models
 and Subscriptions use different API sources. The plugin reports invalid or
-unavailable sources and prevents affected API requests. Perses uses its own
-configuration and relay.
+unavailable sources and prevents affected API requests. Perses uses
+its own configuration and relay.
 
-The deploy wizard reads eligible cluster names from public Models and uses the
-provider's Clusters API for site and hardware context. Placement changes require
-unique cluster names. The wizard supports fixed replicas or KEDA scaling and
+The development Models switch also enables the deploy wizard. It reads eligible
+cluster names from public Models and uses the provider's Clusters API for site
+and hardware context. Placement changes require unique cluster names. The
+wizard supports fixed replicas or KEDA scaling and
 sends the All rollout strategy for a new model. Editing sends a locked update
 for changed fields, and deletion requires a current version. Subscription
-references are shown from the configured subscription read service. Fulfillment
-writes with an uncertain outcome stay recorded at their source for reconciliation.
+references are shown from the configured subscription read service. Production
+stays on the provider path until the merged MaaS service, placement explanations,
+hardware, and policy behavior are
+verified. Fulfillment writes with an uncertain outcome stay recorded at their
+source for reconciliation. The console never replays them against the provider.
 
 To test public Tenant lookups in a development plugin, set `tenants: fulfillment`
 and provide `tenantOrganizationIds` as a one-to-one map from public OSAC tenant
@@ -90,9 +94,9 @@ operation remains unconfirmed, keep the group paused and verify its outcome at
 the original service before continuing. Compare resource identity, visibility
 and versions at the destination, switch the configured source with writes
 still paused, and reload. Verify the destination's reads before removing the
-pause and confirming a single write against a freshly read version. Fulfillment
-Models is currently read-only, so the controlled write is available after
-rolling back to the provider. The pause applies to AI Grid plugin traffic.
+pause and confirming a single write against a freshly read version. Use only
+isolated test fixtures for Fulfillment creates. The pause applies to AI Grid
+plugin traffic.
 
 From `frontend/`, run `pnpm run generate:fulfillment` to regenerate the public
 Models, Subscriptions and Tenants bindings at `.fulfillment-api-version`.

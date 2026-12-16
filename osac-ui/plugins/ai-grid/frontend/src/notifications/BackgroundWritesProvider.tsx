@@ -33,7 +33,7 @@ import { isObject, readRecords, removeRecords, writeRecords } from './sessionRec
 import { draftsKey, watchesKey } from './storageKeys';
 import { isUnknownFulfillmentOutcome, isUnknownOutcome } from './unknownOutcome';
 import { BackgroundWritesContext, type BackgroundWritesValue, type WriteDraft } from './useBackgroundWrites';
-import { useNotifications, type NotifyInput } from './useNotifications';
+import { useNotifications } from './useNotifications';
 import { NotificationResponseStatus, useNotificationWatcher } from './useNotificationWatcher';
 import {
   acceptedModelNotice,
@@ -270,8 +270,6 @@ type Props = {
    * and when it changes the previous user's watches stop and leave the tab.
    */
   owner?: string;
-  /** Prepends the host's route mount to write notification actions. */
-  routePrefix?: string;
   fulfillmentModelTransport?: Transport;
   recoveryPolicy?: { canReplayCreate: (subject: WriteSubject) => boolean };
   /** Resolves when the form has waited long enough (FORM_WAIT_MS); a test ends it itself. */
@@ -284,7 +282,6 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
   children,
   storage,
   owner,
-  routePrefix,
   recoveryPolicy,
   fulfillmentModelTransport,
   formWait = defaultFormWait,
@@ -292,17 +289,7 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
 }) => {
   const transport = useTransport();
   const queryClient = useQueryClient();
-  const { notify: addNotification } = useNotifications();
-  const notify = useCallback(
-    (input: NotifyInput) => {
-      if (!routePrefix || !input.actions) return addNotification(input);
-      return addNotification({
-        ...input,
-        actions: input.actions.map((action) => ({ ...action, to: `${routePrefix}${action.to}` })),
-      });
-    },
-    [addNotification, routePrefix],
-  );
+  const { notify } = useNotifications();
   const { registerNotification, unregisterNotification } = useNotificationWatcher();
   // Every watch this provider holds, in memory; storage only mirrors it for a reload.
   const records = useRef<WatchRecord[]>([]);
