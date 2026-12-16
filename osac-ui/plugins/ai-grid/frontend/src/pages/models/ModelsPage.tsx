@@ -25,7 +25,6 @@ import { TableEmptyRow } from '../../components/TableEmptyRow';
 import { useConsoleSession } from '../../context/useConsoleSession';
 import { EMPTY_VALUE } from '../../utilities/format';
 import { useCatalogPages } from '../catalogPages';
-import { modelPath } from './modelUtils';
 import { ModelClustersTable } from './ModelClustersTable';
 import { ClusterLoadNote } from './ClusterLoadNote';
 import { NotPlaced } from './NotPlaced';
@@ -62,7 +61,7 @@ export const ModelsPage: React.FC = () => {
   const clusterList = useClusterList();
   const clusters = clusterList.data;
   const { user } = useConsoleSession();
-  const { modelsPath, showSkeleton = false } = useCatalogPages();
+  const { modelDeployPath, modelViewPath, modelEditPath, showSkeleton = false } = useCatalogPages();
   const readOnly = !!useModelReadTransport();
   const writeTransport = useModelWriteTransport();
   const canWrite = !!user?.isProviderAdmin && (!readOnly || !!writeTransport);
@@ -109,7 +108,7 @@ export const ModelsPage: React.FC = () => {
   }
 
   const deployButton = canWrite ? (
-    <Button component={(props) => <Link {...props} to={`${modelsPath}/deploy`} />}>Deploy model</Button>
+    <Button component={(props) => <Link {...props} to={modelDeployPath} />}>Deploy model</Button>
   ) : null;
 
   const sortParams = (index: number): ThProps['sort'] => ({
@@ -199,7 +198,7 @@ export const ModelsPage: React.FC = () => {
                   const title = titleOf(model);
                   const availability = availabilityOf(model);
                   const isExpanded = expanded.has(model.id);
-                  const edit = canWrite ? () => navigate(`${modelPath(model, modelsPath)}/edit`) : undefined;
+                  const edit = canWrite ? () => navigate(modelEditPath(model.id)) : undefined;
                   return (
                     <Tbody key={model.id} isExpanded={isExpanded}>
                       <Tr isContentExpanded={isExpanded} isControlRow>
@@ -214,7 +213,7 @@ export const ModelsPage: React.FC = () => {
                           }}
                         />
                         <Td dataLabel="Name">
-                          <Link to={modelPath(model, modelsPath)}>{title}</Link>
+                          <Link to={modelViewPath(model.id)}>{title}</Link>
                         </Td>
                         <Td dataLabel="Model" modifier="breakWord">
                           {model.modelName ?? EMPTY_VALUE}
@@ -250,12 +249,12 @@ export const ModelsPage: React.FC = () => {
                                 {
                                   key: 'view',
                                   label: 'View details',
-                                  onClick: () => navigate(modelPath(model, modelsPath)),
+                                  onClick: () => navigate(modelViewPath(model.id)),
                                 },
                                 {
                                   key: 'edit',
                                   label: 'Edit',
-                                  onClick: () => navigate(`${modelPath(model, modelsPath)}/edit`),
+                                  onClick: () => navigate(modelEditPath(model.id)),
                                 },
                                 { isSpacer: true },
                                 {

@@ -8,8 +8,8 @@ import { isObject, readRecords, removeRecords, writeRecords } from './sessionRec
 import { notificationsKey } from './storageKeys';
 import {
   type ConsoleNotification,
-  type NotificationsContextValue,
   type NotificationLink,
+  type NotificationsContextValue,
   type NotifyInput,
   type Toast,
   NotificationsContext,
@@ -50,6 +50,14 @@ const isNotification =
     typeof value.read === 'boolean' &&
     variants.has(value.variant as string);
 
+type ActionPath = (action: NotificationLink) => string | undefined;
+
+const actionLinks = (actions: NotificationLink[] | undefined, pathFor: ActionPath | undefined) =>
+  actions?.flatMap((action) => {
+    const to = pathFor ? pathFor(action) : action.to;
+    return to ? [{ title: action.title, to }] : [];
+  });
+
 let counter = 0;
 const newId = () => `${Date.now().toString(36)}-${(counter++).toString(36)}`;
 
@@ -62,7 +70,8 @@ type Props = {
    * and when it changes the previous user's leave the tab.
    */
   owner?: string;
-  normalizeAction?: (action: NotificationLink) => NotificationLink;
+  actionPath?: ActionPath;
+  storedActionPath?: ActionPath;
   /** For tests. */
   now?: () => number;
 };
@@ -71,7 +80,8 @@ export const NotificationsProvider: React.FC<Props> = ({
   children,
   storage,
   owner,
-  normalizeAction,
+  actionPath,
+  storedActionPath,
   now = Date.now,
 }) => {
   const [notifications, setNotifications] = useState<ConsoleNotification[]>([]);
@@ -80,9 +90,10 @@ export const NotificationsProvider: React.FC<Props> = ({
   // user replaces the list, and the previous user's stored one is removed.
   const [loadedFor, setLoadedFor] = useState<string>();
   if (owner !== undefined && owner !== loadedFor) {
-    const restored = readRecords(storage, notificationsKey(owner), isNotification(now())).map((entry) =>
-      normalizeAction && entry.actions ? { ...entry, actions: entry.actions.map(normalizeAction) } : entry,
-    );
+    const restored = readRecords(storage, notificationsKey(owner), isNotification(now())).map((entry) => ({
+      ...entry,
+      actions: actionLinks(entry.actions, storedActionPath),
+    }));
     setLoadedFor(owner);
     if (loadedFor === undefined) {
       setNotifications((prev) => [...prev, ...restored.filter((r) => !prev.some((n) => n.id === r.id))]);
@@ -108,12 +119,13 @@ export const NotificationsProvider: React.FC<Props> = ({
   const notify = useCallback(
     ({ id: replaces, variant, title, message, actions, read = false, page }: NotifyInput) => {
       const id = replaces ?? newId();
+      const links = actionLinks(actions, actionPath);
       const entry: ConsoleNotification = {
         id,
         variant,
         title,
         ...(message ? { message } : {}),
-        ...(actions?.length ? { actions: normalizeAction ? actions.map(normalizeAction) : actions } : {}),
+        ...(links?.length ? { actions: links } : {}),
         timestamp: now(),
         read,
       };
@@ -132,7 +144,7 @@ export const NotificationsProvider: React.FC<Props> = ({
       setToasts((prev) => [...prev.filter((t) => t.id !== id), page ? { id, page } : { id }]);
       return id;
     },
-    [normalizeAction, now, storage],
+    [now, storage, actionPath],
   );
   const dismissToast = useCallback((id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
   const markRead = useCallback(
