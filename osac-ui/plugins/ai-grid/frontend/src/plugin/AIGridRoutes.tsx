@@ -133,7 +133,11 @@ const ConfiguredRoutes = () => {
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
   const source = new URLSearchParams(search).get(MODEL_NOTIFICATION_SOURCE);
   const modelRoot = catalogPages.modelsPath;
-  if (source !== null && source !== routing.models && (pathname === modelRoot || pathname.startsWith(`${modelRoot}/`))) {
+  if (
+    source !== null &&
+    source !== routing.models &&
+    (pathname === modelRoot || pathname.startsWith(`${modelRoot}/`))
+  ) {
     return (
       <PageSection>
         <FullPageState title="This model link uses a different API">
