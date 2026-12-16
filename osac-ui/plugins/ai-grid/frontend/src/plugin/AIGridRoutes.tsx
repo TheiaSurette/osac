@@ -18,6 +18,7 @@ import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
 import { type ApiRouting, guardApiRouting, publicSubscriptionsWritable } from './apiRouting';
+import { ensureHubAuth } from './ensureHubAuth';
 import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { pluginModelPaths, pluginModelRoutes, pluginSectionPath, pluginSections } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
@@ -196,7 +197,13 @@ const ConfiguredRoutes = () => {
                 <Route path={pluginSections.overview} element={<OverviewPage />} />
                 <Route
                   path={pluginSections.monitoring}
-                  element={<MonitoringPage service={pluginConsoleService} persesApiPrefix={PLUGIN_PERSES_API} />}
+                  element={
+                    <MonitoringPage
+                      service={pluginConsoleService}
+                      persesApiPrefix={PLUGIN_PERSES_API}
+                      checkHubAuth={ensureHubAuth}
+                    />
+                  }
                 />
                 <Route path={pluginSections.clusters} element={<ClustersPage />} />
                 <Route
