@@ -210,13 +210,7 @@ const ConfiguredRoutes = () => {
                 <Route path={pluginSections.subscriptions} element={<SubscriptionsPage />} />
                 <Route
                   path={`${pluginSections.subscriptions}/create`}
-                  element={
-                    routing.models !== routing.subscriptions ? (
-                      <PluginNotFound />
-                    ) : (
-                      <CreateSubscriptionPage />
-                    )
-                  }
+                  element={routing.models !== routing.subscriptions ? <PluginNotFound /> : <CreateSubscriptionPage />}
                 />
                 <Route
                   path={`${pluginSections.subscriptions}/edit/:id`}
