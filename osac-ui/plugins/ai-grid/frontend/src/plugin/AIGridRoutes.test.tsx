@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { focusManager } from '@tanstack/react-query';
 
 import { useNotifications } from '../notifications/useNotifications';
-import { watchesKey } from '../notifications/storageKeys';
+import { notificationsKey, watchesKey } from '../notifications/storageKeys';
 import AIGridContextProvider from './AIGridContextProvider';
 import AIGridRoutes from './AIGridRoutes';
 
@@ -16,6 +16,7 @@ const consolePrefix = '/api/plugin/ai-grid-provider-console';
 const userPath = `${consolePrefix}/api/v1/user`;
 const configPath = `${consolePrefix}/api/v1/provider-config`;
 const clustersList = `${consolePrefix}/ai_grid.v1.Clusters/List`;
+const fulfillmentRouting = '{"models":"fulfillment"}';
 let apiRouting: string | undefined;
 
 const setup = (
@@ -49,13 +50,21 @@ const setup = (
   return requests;
 };
 
-const CurrentLocation = () => <output aria-label="Current path">{useLocation().pathname}</output>;
+const CurrentLocation = () => {
+  const { pathname, search, hash } = useLocation();
+  return (
+    <>
+      <output aria-label="Current path">{pathname}</output>
+      <output aria-label="Current URL">{pathname + search + hash}</output>
+    </>
+  );
+};
 const unexpectedRequest = (path: string): never => {
   throw new Error(`Unexpected request to ${path}`);
 };
 
 beforeEach(() => {
-  apiRouting = '{"models":"fulfillment"}';
+  apiRouting = fulfillmentRouting;
 });
 
 afterEach(() => {
@@ -76,6 +85,7 @@ it.each([
     status: { placement: { selectedClusters: ['site-a'] } },
   };
   const requests = setup(modelsUrl, true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
     if (path === `${modelsRpc}/List`) {
       return Response.json({ items: [{ ...model, status: { ...model.status, phase: jsonPhase } }] });
     }
@@ -86,14 +96,15 @@ it.each([
   });
 
   const modelLink = await screen.findByRole('link', { name: 'draft-model' });
-  expect(screen.getByRole('cell', { name: label })).toBeVisible();
-  expect(screen.getByRole('cell', { name: 'site-a' })).toBeVisible();
-  expect(screen.queryByRole('link', { name: 'Deploy model' })).toBeNull();
+  expect(modelLink).toHaveAttribute('href', `${modelsUrl}/draft-model`);
+  expect(screen.getByRole('cell', { name: `${label} for draft-model` })).toBeVisible();
+  expect(screen.getByText('site-a')).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Deploy model' })).toBeVisible();
   await userEvent.click(modelLink);
   expect(await screen.findByText('hf://example/model')).toBeVisible();
-  expect(screen.getByText(label)).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Actions' })).toBeNull();
-  expect(requests).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
+  expect(within(screen.getByTestId('model-phase')).getByText(label)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Actions for draft-model' })).toBeVisible();
+  expect(requests.filter((path) => path !== clustersList)).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
 });
 
 it('uses the existing AI Grid Models API by default', async () => {
@@ -117,6 +128,7 @@ it('selects Models at runtime without a build-time setting', async () => {
     modelsUrl,
     true,
     (path) => {
+      if (path === clustersList) return Response.json({ items: [] });
       if (path === configPath) return Response.json({ data: { apiRouting: '{"models":"fulfillment"}' } });
       if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'runtime-model' }] });
       return unexpectedRequest(path);
@@ -126,7 +138,123 @@ it('selects Models at runtime without a build-time setting', async () => {
   );
 
   expect(await screen.findByRole('link', { name: 'runtime-model' })).toBeVisible();
-  expect(requests).toEqual([`${consolePrefix}/api/v1/provider-config`, `${modelsRpc}/List`]);
+  expect(requests.filter((path) => path !== clustersList)).toEqual([configPath, `${modelsRpc}/List`]);
+});
+
+it('keeps Overview on the cluster API when Models use Fulfillment', async () => {
+  const requests = setup('/extensions/ai-grid/overview', true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    return unexpectedRequest(path);
+  });
+
+  expect(await screen.findByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+  expect(requests).toEqual([clustersList]);
+});
+
+it('filters the model catalog across public Fulfillment result pages', async () => {
+  apiRouting = fulfillmentRouting;
+  const listPaths: number[] = [];
+  setup(modelsUrl, true, async (path, init, search) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    if (path !== `${modelsRpc}/List`) return unexpectedRequest(path);
+    const { offset, limit, order } = JSON.parse(search?.get('message') ?? (await new Response(init?.body).text())) as {
+      offset: number;
+      limit: number;
+      order: string;
+    };
+    listPaths.push(offset);
+    expect(limit).toBeGreaterThan(0);
+    expect(order).toBe('id');
+    const item =
+      offset === 0
+        ? { id: 'granite', status: { placement: { selectedClusters: ['east'] } } }
+        : {
+            id: 'merlin',
+            metadata: { annotations: { 'openshift.io/display-name': 'Merlin v2' } },
+            status: { placement: { selectedClusters: ['west'] } },
+          };
+    return Response.json({ total: 2, size: 1, items: [item] });
+  });
+
+  expect(await screen.findByRole('link', { name: 'Merlin v2' })).toHaveAttribute('href', `${modelsUrl}/merlin`);
+  expect(listPaths).toEqual([0, 1]);
+  const filter = screen.getByRole('textbox', { name: 'Filter models' });
+  await userEvent.type(filter, 'west');
+  expect(screen.queryByRole('link', { name: 'granite' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Merlin v2' })).toBeVisible();
+  await userEvent.clear(filter);
+  await userEvent.type(filter, 'merlin v2');
+  expect(screen.getByRole('link', { name: 'Merlin v2' })).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'granite' })).toBeNull();
+});
+
+it('refreshes model details and renders routing, rollout and ingress from Fulfillment', async () => {
+  apiRouting = fulfillmentRouting;
+  let detailReads = 0;
+  const model = {
+    id: 'granite',
+    spec: {
+      model: { uri: 'hf://example/granite', name: 'granite' },
+      router: {
+        gatewayRefs: [{ name: 'inference', namespace: 'gateway-system' }],
+        managedRoute: true,
+        scheduler: true,
+      },
+    },
+    status: {
+      phase: 'MODEL_PHASE_PARTIALLY_AVAILABLE',
+      state: 'MODEL_STATE_PARTIALLY_READY',
+      maas: 'MODEL_MAAS_STATE_AVAILABLE',
+      placement: { selectedClusters: ['site-a'] },
+      clusters: [
+        {
+          cluster: 'site-a',
+          phase: 'MODEL_PHASE_READY',
+          deployment: 'MODEL_DEPLOYMENT_STATE_RUNNING',
+          sync: 'MODEL_SYNC_STATE_SYNCED',
+          state: 'MODEL_STATE_READY',
+          viewUrl: 'https://ai.example.net/models/granite',
+          viewTarget: 'MODEL_VIEW_TARGET_OPENSHIFT_AI',
+        },
+      ],
+      ingress: [{ cluster: 'ingress-a', state: 'MODEL_MAAS_STATE_AVAILABLE' }],
+    },
+  };
+  setup(`${modelsUrl}/granite`, true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    if (path !== `${modelsRpc}/Get`) return unexpectedRequest(path);
+    detailReads += 1;
+    const object = detailReads === 1 ? model : { ...model, status: { ...model.status, state: 'MODEL_STATE_READY' } };
+    return Response.json({ object });
+  });
+  expect(await screen.findByText('hf://example/granite')).toBeVisible();
+  expect(screen.getByText('gateway-system/inference')).toBeVisible();
+  expect(screen.getByText('ingress-a')).toBeVisible();
+  expect(screen.getByRole('link', { name: 'View on site-a in OpenShift AI' })).toHaveAttribute(
+    'href',
+    'https://ai.example.net/models/granite',
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Ready on site-a' }));
+  const cluster = await screen.findByRole('dialog', { name: 'granite on site-a' });
+  expect(within(cluster).getByText('Running')).toBeVisible();
+  expect(within(cluster).getByText('Synced')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(cluster).not.toBeInTheDocument());
+  expect(within(screen.getByTestId('model-phase')).getByText('Partially ready')).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await within(screen.getByTestId('model-phase')).findByText('Ready')).toBeVisible();
+});
+
+it('returns to Models from a Fulfillment response for an absent ID', async () => {
+  apiRouting = fulfillmentRouting;
+  setup(`${modelsUrl}/absent`, true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    if (path === `${modelsRpc}/Get`) return Response.json({ code: 'not_found' }, { status: 404 });
+    return unexpectedRequest(path);
+  });
+  expect(await screen.findByRole('heading', { name: 'Model not found' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Go to Models' })).toHaveAttribute('href', modelsUrl);
 });
 
 it.each(['{"models":"other"}', '{"clusters":"fulfillment"}', '{"perses":"fulfillment"}'])(
@@ -282,6 +410,7 @@ it('keeps writes blocked after an operator cannot verify a pending outcome at it
 
 it('shows Fulfillment permission denial without falling back to AI Grid Models', async () => {
   const requests = setup(modelsUrl, true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
     if (path === `${modelsRpc}/List`) {
       return Response.json({ code: 'permission_denied', message: 'Cloud Provider Admin required' }, { status: 403 });
     }
@@ -289,11 +418,12 @@ it('shows Fulfillment permission denial without falling back to AI Grid Models',
   });
 
   expect(await screen.findByRole('heading', { name: 'No access' })).toBeVisible();
-  expect(requests).toEqual([`${modelsRpc}/List`]);
+  expect(requests.filter((path) => path !== clustersList)).toEqual([`${modelsRpc}/List`]);
 });
 
 it('shows Fulfillment detail denial without falling back to AI Grid Models', async () => {
   const requests = setup(modelsUrl, true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
     if (path === `${modelsRpc}/List`) return Response.json({ items: [{ id: 'draft-model' }] });
     if (path === `${modelsRpc}/Get`) {
       return Response.json({ code: 'permission_denied', message: 'Cloud Provider Admin required' }, { status: 403 });
@@ -303,7 +433,7 @@ it('shows Fulfillment detail denial without falling back to AI Grid Models', asy
 
   await userEvent.click(await screen.findByRole('link', { name: 'draft-model' }));
   expect(await screen.findByRole('heading', { name: 'No access' })).toBeVisible();
-  expect(requests).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
+  expect(requests.filter((path) => path !== clustersList)).toEqual([`${modelsRpc}/List`, `${modelsRpc}/Get`]);
 });
 
 it('denies a tenant user before any Models request', async () => {
@@ -313,16 +443,15 @@ it('denies a tenant user before any Models request', async () => {
   expect(requests).toEqual([]);
 });
 
-it.each(['/extensions/ai-grid/organizations', `${modelsUrl}/deploy`, `${modelsUrl}/draft-model/edit`])(
-  'shows not found at %s without redirecting or making a Models request',
-  async (path) => {
-    const requests = setup(path, true, unexpectedRequest);
-
-    expect(await screen.findByText('Page not found')).toBeVisible();
-    expect(screen.getByLabelText('Current path')).toHaveTextContent(path);
-    expect(requests).toEqual([]);
-  },
-);
+it('shows not found for the plugin Organizations route without a Models request', async () => {
+  const path = '/extensions/ai-grid/organizations';
+  apiRouting = fulfillmentRouting;
+  const requests = setup(path, true, unexpectedRequest);
+  expect(await screen.findByText('Page not found')).toBeVisible();
+  expect(screen.getByLabelText('Current path')).toHaveTextContent(path);
+  expect(requests).toEqual([]);
+  expect(screen.getByRole('link', { name: 'Go to Overview' })).toHaveAttribute('href', '/extensions/ai-grid/overview');
+});
 
 it('keeps the invalid coordinates help link inside the AI grid plugin', async () => {
   const cluster = {
@@ -379,4 +508,131 @@ it('opens notification history from toast overflow and the persistent badge', as
   expect(
     within(screen.getByRole('dialog', { name: 'AI grid notifications' })).getByText('Model saved to Git'),
   ).toBeVisible();
+});
+
+const subscriptionsUrl = '/extensions/ai-grid/subscriptions';
+const engineering = {
+  id: 'engineering',
+  metadata: { version: 5 },
+  spec: {
+    owner: { groups: ['engineering'] },
+    organization: { id: 'customer-id' },
+    modelRefs: [{ name: 'granite', modelId: 'granite', tokenRateLimits: [{ limit: '1000', window: '1h' }] }],
+  },
+};
+const subscriptionReply = (path: string) => {
+  if (path === clustersList) return Response.json({ items: [] });
+  if (path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) return Response.json({ items: [engineering] });
+  if (path === `${consolePrefix}/ai_grid.v1.Tenants/List`) {
+    return Response.json({ items: [{ id: 'customer-id', metadata: { name: 'Customer account' } }] });
+  }
+  return unexpectedRequest(path);
+};
+
+it('offers the Fulfillment model ID in the subscription picker while keeping writes paused', async () => {
+  apiRouting = fulfillmentRouting;
+  const requests = setup(`${subscriptionsUrl}/create`, true, (path) => {
+    if (path === `${modelsRpc}/List`) {
+      return Response.json({
+        total: 1,
+        size: 1,
+        items: [{ id: 'public-granite', metadata: { annotations: { 'openshift.io/display-name': 'Public Granite' } } }],
+      });
+    }
+    return subscriptionReply(path);
+  });
+  await userEvent.click(await screen.findByRole('button', { name: 'Add models' }));
+  const picker = await screen.findByRole('dialog', { name: 'Add models' });
+  await userEvent.click(within(picker).getByRole('checkbox', { name: 'Select Public Granite' }));
+  await userEvent.click(within(picker).getByRole('button', { name: 'Add' }));
+  await waitFor(() => expect(picker).not.toBeInTheDocument());
+  expect(screen.getByText('Public Granite')).toBeVisible();
+  expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+  expect(screen.getByRole('button', { name: 'Create subscription' })).toHaveAttribute('aria-disabled', 'true');
+});
+
+it('filters the public catalog by the IDs referenced by provider subscriptions', async () => {
+  apiRouting = fulfillmentRouting;
+  const requestedFilters: string[] = [];
+  const requests = setup(subscriptionsUrl, true, async (path, init, search) => {
+    if (path === `${modelsRpc}/List`) {
+      const { filter } = JSON.parse(search?.get('message') ?? (await new Response(init?.body).text())) as {
+        filter: string;
+      };
+      requestedFilters.push(filter);
+      return Response.json({ total: 1, size: 1, items: [{ id: 'granite' }] });
+    }
+    return subscriptionReply(path);
+  });
+  expect(await screen.findByRole('link', { name: 'engineering' })).toBeVisible();
+  await waitFor(() => expect(requestedFilters).toEqual(['this.id in ["granite"]']));
+  expect(requests).not.toContain(`${consolePrefix}/ai_grid.v1.Models/List`);
+});
+
+it('does not follow a stored public model action to a provider model with the same ID', async () => {
+  apiRouting = undefined;
+  window.sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'public-widget',
+        title: 'Model Widget is ready',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: false,
+        actions: [{ title: 'View model', to: '/extensions/ai-grid/models/widget?model-api=fulfillment' }],
+      },
+    ]),
+  );
+  const requests = setup('/extensions/ai-grid/clusters', true, (path) => {
+    if (path === clustersList) return Response.json({ items: [] });
+    return unexpectedRequest(path);
+  });
+  await userEvent.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { name: 'This model link uses a different API' })).toBeVisible();
+  expect(requests.some((path) => path.endsWith('Models/Get'))).toBe(false);
+});
+
+it('keeps a stored provider model action pinned through a switch to Fulfillment', async () => {
+  const user = userEvent.setup();
+  let routing = '{}';
+  window.sessionStorage.setItem(
+    notificationsKey('tester'),
+    JSON.stringify([
+      {
+        id: 'provider-widget',
+        title: 'Model Widget is ready',
+        variant: 'success',
+        timestamp: Date.now(),
+        read: false,
+        actions: [{ title: 'View model', to: `${modelsUrl}/widget?tab=details#deployment` }],
+      },
+    ]),
+  );
+  const requests = setup(
+    '/extensions/ai-grid/clusters',
+    true,
+    (path) => {
+      if (path === configPath) return Response.json({ data: { apiRouting: routing } });
+      if (path === clustersList) return Response.json({ items: [] });
+      if (path === `${consolePrefix}/ai_grid.v1.Models/Get`) return Response.json({ object: { id: 'widget' } });
+      return unexpectedRequest(path);
+    },
+    undefined,
+    true,
+  );
+
+  await user.click(await screen.findByRole('button', { name: 'AI grid notifications' }));
+  await user.click(await screen.findByRole('button', { name: 'View model' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'widget' })).toBeVisible();
+  expect(screen.getByLabelText('Current URL').textContent).toBe(
+    `${modelsUrl}/widget?tab=details&model-api=provider#deployment`,
+  );
+
+  routing = fulfillmentRouting;
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  expect(await screen.findByRole('heading', { name: 'This model link uses a different API' })).toBeVisible();
+  expect(requests).not.toContain(`${modelsRpc}/Get`);
 });

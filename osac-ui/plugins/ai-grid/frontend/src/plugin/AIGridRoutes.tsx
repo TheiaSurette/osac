@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo, type PropsWithChildren } from 'react';
 import { Alert, PageSection } from '@patternfly/react-core';
 import { TransportProvider } from '@connectrpc/connect-query';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ServiceError } from '../api/ConsoleService';
 import { createConsoleTransport } from '../api/connect/transport';
 import { ByParams } from '../components/ByParams';
@@ -12,6 +12,7 @@ import { ErrorState } from '../components/states/ErrorState';
 import { FullPageState } from '../components/states/FullPageState';
 import { NotFoundState } from '../components/states/NotFoundState';
 import { useConsoleSession } from '../context/useConsoleSession';
+import { MODEL_NOTIFICATION_SOURCE } from '../notifications/fulfillmentModelWatch';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { CatalogPagesContext } from '../pages/catalogPages';
 import { ClusterPagesContext } from '../pages/clusters/clusterPages';
@@ -36,16 +37,6 @@ const ModelEditPage = lazy(() => import('../pages/models/ModelEditPage').then((m
 const ModelDetailsPage = lazy(() =>
   import('../pages/models/ModelDetailsPage').then((m) => ({ default: m.ModelDetailsPage })),
 );
-const FulfillmentModelsPage = import.meta.env.DEV
-  ? lazy(() => import('./fulfillment-models/FulfillmentModelsPage').then((m) => ({ default: m.FulfillmentModelsPage })))
-  : ModelsPage;
-const FulfillmentModelDetailsPage = import.meta.env.DEV
-  ? lazy(() =>
-      import('./fulfillment-models/FulfillmentModelDetailsPage').then((m) => ({
-        default: m.FulfillmentModelDetailsPage,
-      })),
-    )
-  : ModelDetailsPage;
 const SubscriptionsPage = lazy(() =>
   import('../pages/subscriptions/SubscriptionsPage').then((m) => ({ default: m.SubscriptionsPage })),
 );
@@ -124,7 +115,7 @@ const RouteTransports = ({ children, routing }: PropsWithChildren<{ routing: Api
 
 const ConfiguredRoutes = () => {
   const { configError, reloadConfig } = useConsoleSession();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const routing = usePluginRouting();
   if (configError) {
     return (
@@ -140,7 +131,17 @@ const ConfiguredRoutes = () => {
     );
   }
   if (!routing) return <PageLoading label="Loading AI grid configuration" />;
-  const fulfillmentModelsEnabled = routing.models === 'fulfillment';
+  const source = new URLSearchParams(search).get(MODEL_NOTIFICATION_SOURCE);
+  const modelRoot = catalogPages.modelsPath;
+  if (source !== null && source !== routing.models && (pathname === modelRoot || pathname.startsWith(`${modelRoot}/`))) {
+    return (
+      <PageSection>
+        <FullPageState title="This model link uses a different API">
+          Select the originating Models API to use this link. <Link to={modelRoot}>Go to Models</Link>
+        </FullPageState>
+      </PageSection>
+    );
+  }
 
   return (
     <RouteTransports routing={routing} key={JSON.stringify(routing)}>
@@ -173,42 +174,24 @@ const ConfiguredRoutes = () => {
                     </ByParams>
                   }
                 />
-                {fulfillmentModelsEnabled ? (
-                  <>
-                    <Route path="models" element={<FulfillmentModelsPage />} />
-                    <Route path="models/deploy" element={<PluginNotFound />} />
-                    <Route path="models/:id/edit" element={<PluginNotFound />} />
-                    <Route
-                      path="models/:id"
-                      element={
-                        <ByParams>
-                          <FulfillmentModelDetailsPage />
-                        </ByParams>
-                      }
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Route path="models" element={<ModelsPage />} />
-                    <Route path="models/deploy" element={<ModelWizard />} />
-                    <Route
-                      path="models/:id"
-                      element={
-                        <ByParams>
-                          <ModelDetailsPage />
-                        </ByParams>
-                      }
-                    />
-                    <Route
-                      path="models/:id/edit"
-                      element={
-                        <ByParams>
-                          <ModelEditPage />
-                        </ByParams>
-                      }
-                    />
-                  </>
-                )}
+                <Route path="models" element={<ModelsPage />} />
+                <Route
+                  path="models/:id"
+                  element={
+                    <ByParams>
+                      <ModelDetailsPage />
+                    </ByParams>
+                  }
+                />
+                <Route path="models/deploy" element={<ModelWizard />} />
+                <Route
+                  path="models/:id/edit"
+                  element={
+                    <ByParams>
+                      <ModelEditPage />
+                    </ByParams>
+                  }
+                />
                 <Route path="subscriptions" element={<SubscriptionsPage />} />
                 <Route path="subscriptions/create" element={<CreateSubscriptionPage />} />
                 <Route

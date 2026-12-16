@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMatch } from 'react-router-dom';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { createConsoleTransport } from '../api/connect/transport';
 import { QueryClient } from '@tanstack/react-query';
 import { BackendProvider } from '../api/connect/BackendProvider';
 import type { ConsoleSession } from '../context/useConsoleSession';
@@ -13,13 +15,13 @@ import { groupForWrite, writesArePaused } from './apiRouting';
 import { PluginConfigProvider } from './PluginConfigProvider';
 import { PluginNotifications } from './PluginNotifications';
 import { PLUGIN_API_PREFIX, pluginConsoleService } from './pluginConsoleService';
-import { AI_GRID_PATH } from './pluginPaths';
+import { AI_GRID_PATH, pinPluginModelAction } from './pluginPaths';
 import { usePluginRouting } from './pluginRoutingContext';
 
 type State = Pick<ConsoleSession, 'user' | 'userLoaded' | 'userError'>;
 
 const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid: boolean }>) => {
-  const { user } = useConsoleSession();
+  const { user, checkSession } = useConsoleSession();
   const owner = user?.isProviderAdmin ? user.username : undefined;
   const routing = usePluginRouting();
   const currentRouting = useRef(routing);
@@ -36,14 +38,37 @@ const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid
     }),
     [],
   );
+  const canReadPublic = import.meta.env.DEV && !!owner && !!routing;
+  const fulfillmentModelTransport = useMemo(
+    () =>
+      canReadPublic
+        ? createConsoleTransport({
+            baseUrl: `${window.location.origin}/api/fulfillment`,
+            checkSession,
+            guards: [
+              (next) => (request) => {
+                if (request.service.typeName !== 'osac.public.v1.Models' || request.method.name !== 'Get') {
+                  throw new ConnectError(
+                    'Only public model status checks are allowed on this connection.',
+                    Code.PermissionDenied,
+                  );
+                }
+                return next(request);
+              },
+            ],
+          })
+        : undefined,
+    [canReadPublic, checkSession],
+  );
   return (
-    <NotificationsProvider storage={browserStorage} owner={owner}>
+    <NotificationsProvider storage={browserStorage} owner={owner} normalizeAction={pinPluginModelAction}>
       <NotificationWatcherProvider>
         <BackgroundWritesProvider
           storage={browserStorage}
           owner={owner}
           routePrefix={AI_GRID_PATH}
           recoveryPolicy={recoveryPolicy}
+          fulfillmentModelTransport={fulfillmentModelTransport}
         >
           {owner && <PluginNotifications showTrigger={inAIGrid} />}
           {children}
