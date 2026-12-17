@@ -504,13 +504,13 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
             if (decision.notice && current.status !== decision.notice.title) {
               current = { ...current, status: decision.notice.title };
               keep(current);
-              notify({ id, ...modelNoticeAtOrigin(decision.notice, 'fulfillment') });
+              if (decision.notice) notify({ id, ...modelNoticeAtOrigin(decision.notice, 'fulfillment') });
               refreshFulfillmentModels();
             }
             return { status: NotificationResponseStatus.REPOLL };
           }
 
-          notify({ id, ...modelNoticeAtOrigin(decision.notice, 'fulfillment') });
+          if (decision.notice) notify({ id, ...modelNoticeAtOrigin(decision.notice, 'fulfillment') });
           registered.current.delete(current.key);
           refreshFulfillmentModels();
           if (decision.kind === 'hold') keep({ ...current, unconfirmed: true });
@@ -826,7 +826,8 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
           (record.stage === 'sent' ||
             record.stage === 'readback' ||
             record.stage === 'deleting' ||
-            record.unconfirmed ||
+            (record.unconfirmed &&
+              !(record.origin === 'fulfillment' && record.subject === 'model' && statusStages.has(record.stage))) ||
             (record.origin === 'fulfillment' && record.subject !== 'model')),
       ),
     [],
@@ -836,6 +837,16 @@ export const BackgroundWritesProvider: React.FC<Props> = ({
     async ({ draft, ...target }, send, idOf, versionOf) => {
       const origin = target.origin ?? 'provider';
       if ((recoveryPolicy || origin === 'fulfillment') && hasUnconfirmedWrite(target.subject)) {
+        const held = records.current.filter(
+          (record) =>
+            record.subject === target.subject &&
+            record.subject === 'model' &&
+            record.origin === 'fulfillment' &&
+            record.unconfirmed &&
+            !statusStages.has(record.stage) &&
+            !registered.current.has(record.key),
+        );
+        for (const record of held) startWatch(record);
         throw new ConnectError(unconfirmedWriteBlock(target.subject), Code.FailedPrecondition);
       }
       const publicModel = origin === 'fulfillment' && target.subject === 'model';
