@@ -63,7 +63,7 @@ const setup = (read: () => MessageInitShape<typeof ModelSchema> | undefined, sto
     return { object: create(ModelSchema, object) };
   });
   const fulfillmentModelTransport = createRouterTransport((router) => router.service(Models, { get: publicGet }));
-  const recoveryPolicy = { canReplayCreate: () => false };
+  const recoveryPolicy = { canReplayCreate: () => false, canRecordVerifiedOutcome: () => false };
   let writes: BackgroundWritesValue | undefined;
   const Capture = () => {
     const value = useBackgroundWrites();

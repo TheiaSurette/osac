@@ -8,17 +8,18 @@ import { FulfillmentTransportContext } from './fulfillmentTransport';
 interface Props extends PropsWithChildren {
   checkSession?: () => void;
   routing: ApiRouting;
+  getRouting: () => ApiRouting;
 }
 
-const FulfillmentTransportProvider = ({ children, checkSession, routing }: Props) => {
+const FulfillmentTransportProvider = ({ children, checkSession, routing, getRouting }: Props) => {
   const transport = useMemo(
     () =>
       createConsoleTransport({
         baseUrl: `${window.location.origin}/api/fulfillment`,
         checkSession,
-        guards: [guardApiRouting(routing, 'fulfillment')],
+        guards: [(next) => (request) => guardApiRouting(getRouting(), 'fulfillment')(next)(request)],
       }),
-    [checkSession, routing],
+    [checkSession, getRouting],
   );
   const directory = useMemo(
     () =>

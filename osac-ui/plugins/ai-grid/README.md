@@ -89,9 +89,15 @@ verify access, identity mapping, and subscriber inference. See the
 For a controlled switch or rollback, set `writesPaused: [models]` (or the
 affected group) before changing sources. Verify the pause in open operator
 sessions. Check outstanding notifications and reconcile uncertain operations
-at their recorded origin. A pre-migration watch belongs to the provider. If an
-operation remains unconfirmed, keep the group paused and verify its outcome at
-the original service before continuing. Compare resource identity, visibility
+at their recorded origin. A pre-migration watch belongs to the provider. An
+unconfirmed operation holds writes to its resource group. Use **Recheck at
+provider** for read-only verification of a provider operation. If the console
+cannot confirm it, keep the group explicitly paused in `writesPaused` and verify
+the final outcome using the original service's authoritative operation history.
+Check that processing has ended, including for an operation that never applied.
+Use **Record verified outcome** to acknowledge that result and clear the
+operation's hold in this tab. The configured group pause stays in effect.
+Compare resource identity, visibility
 and versions at the destination, switch the configured source with writes
 still paused, and reload. Verify the destination's reads before removing the
 pause and confirming a single write against a freshly read version. Use only

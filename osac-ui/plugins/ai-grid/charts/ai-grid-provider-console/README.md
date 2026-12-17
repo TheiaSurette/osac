@@ -88,15 +88,33 @@ Monitoring as needed. Provider API authorization continues to use the
 validated OSAC session. The BFF keeps pending OAuth flows and hub tokens
 in memory, so the callback must reach that deployment's single replica.
 
+The BFF caches a hub grant by the verified OSAC account's subject and preferred
+username. Any OSAC session for that account can reuse the grant while it has a
+valid OSAC access token and provider admin access. Logging out of OSAC leaves
+the grant cached for later sessions until the hub rejects it or its cache
+lifetime ends. The cache uses the OAuth token's reported lifetime, capped at
+eight hours, or one hour when the hub omits a positive lifetime. Restarting the
+BFF clears the cache.
+
+When the console runs outside the hub, also set `console.hubOAuth.apiUrl` to
+the hub's reachable HTTPS API endpoint. The BFF verifies the OAuth token
+against this endpoint. For private certificates, set
+`console.hubOAuth.caBundleConfigMapName` to a ConfigMap in the release namespace
+with the PEM CA certificates for the hub API and OAuth endpoints. The chart
+mounts the `ca.crt` key by default. Override it with
+`console.hubOAuth.caBundleKey`. Leaving these settings unset uses the in-cluster
+API URL and CA, with system roots also trusted for hub OAuth.
+
 Set `console.plugin.oidcIssuerUrl` and `console.plugin.oidcClientId` to the values
 used by OSAC UI. For a private issuer CA, configure
 `console.plugin.caBundleConfigMapName` and `console.plugin.caBundleKey` for the
 BFF's token validation. When the backend uses the same private CA for Keycloak
 Admin API calls, also configure [its trust bundle](#trusted-cas).
 
-Monitoring uses `console.perses`. Configure Perses to accept the OSAC user's
-access token and restrict the configured project and global datasources to
-trusted destinations.
+Monitoring uses `console.perses`. With hub OAuth enabled, Perses receives the
+hub access token. Otherwise configure Perses to accept the OSAC user's access
+token. Restrict the configured project and global datasources to trusted
+destinations.
 
 See the [plugin guide](../../README.md) for building the image, registering the
 remote in `ui.plugins`, and configuring the OSAC proxy's TLS trust.

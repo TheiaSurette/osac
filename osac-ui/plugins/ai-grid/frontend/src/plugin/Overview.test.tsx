@@ -85,7 +85,6 @@ const setup = (initialPath: string, listModels = () => Response.json({ items: [m
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 

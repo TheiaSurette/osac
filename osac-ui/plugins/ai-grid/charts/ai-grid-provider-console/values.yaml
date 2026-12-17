@@ -103,6 +103,12 @@ console:
   # See ai-grid-cluster-gitops scripts/osac-single-login for federation + secret handoff.
   hubOAuth:
     url: ""  # e.g. https://oauth-openshift.apps.<hub>
+    # Hub API used to verify the OAuth token. Empty uses the in-cluster API URL.
+    apiUrl: ""  # e.g. https://api.<hub>:6443
+    # Optional ConfigMap with PEM certificates for the hub API and OAuth endpoints.
+    # Empty uses the in-cluster API CA alongside system roots.
+    caBundleConfigMapName: ""
+    caBundleKey: ca.crt
     clientId: ""  # typically ai-grid-proxy
     existingSecret: ""  # Secret with key existingSecretKey (default clientSecret)
     existingSecretKey: clientSecret
