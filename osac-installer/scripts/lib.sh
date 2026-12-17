@@ -488,6 +488,7 @@ _LIB_OPEN_SCHEMA_MAPS=(
     apiTokenPeppers
     aap.instanceGroups.networkFulfillment.config
     aap.instanceGroups.networkFulfillment.secret
+    bmf.nico.machinePoolSelector
     metering.prometheusRule.labels
     metering.serviceMonitor.labels
     operator.fabricDomainInventory
@@ -519,6 +520,7 @@ _LIB_OPEN_SCHEMA_MAPS=(
 # same reason: an integer there fails the object type check, not the rule
 # named after it.
 _LIB_SCHEMA_CONSTRAINTS=(
+    "aap.aap.instance|must be an object; unknown keys are not allowed; each image and version must be set as a pair"
     "aap.bootstrap.backoffLimit|must be an integer greater than or equal to 0"
     "bundledVault.podSecurityContext.runAsUser|must be an integer greater than or equal to 0"
     "bundledVault.podSecurityContext.runAsGroup|must be an integer greater than or equal to 0"
@@ -1425,9 +1427,6 @@ resolve_bare_release_tag() {
 readonly POSTGRES_INSTALL_DOC="../fulfillment-service/docs/INSTALL.md"
 
 # PostgreSQL prerequisite helpers (production install via setup.sh).
-# Snapshot CI refresh mirrors host/endpoint resolution in
-# scripts/refresh-after-snapshot.py (_postgres_target and related helpers).
-# Keep both in sync when changing URL parsing or endpoint checks.
 
 _postgres_prereq_error() {
     echo "ERROR: $1" >&2

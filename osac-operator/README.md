@@ -27,7 +27,7 @@ custom resources and reconciles them to their desired state:
   **ExternalIPAttachment**, **NATGateway**, **FabricDomain** — the other
   networking resources. Networking CRs report the `Ready` condition and their
   network manager jobs in `status.jobs` (see `internal/networktask/doc.go`).
-- **Volume** (`vol`) — provisions block storage on vendor arrays via the
+- **Volume** (`vol`) — provisions block and NFS storage on vendor arrays via the
   VendorProvisioner interface (vendor CSI controllers).
 
 ## ComputeInstance provisioning status
@@ -106,6 +106,18 @@ defaults):
 - `OSAC_CLUSTER_AAP_PROVISION_TEMPLATE` /
   `OSAC_CLUSTER_AAP_DEPROVISION_TEMPLATE` — override for ClusterOrder.
 
+**Per-ClusterOrder CSI install job** (optional):
+
+- `OSAC_CSI_INSTALL_ENABLED` — when `true`, launch one job per Ready
+  ClusterOrder that installs the OSAC CSI driver for that cluster, and report
+  its outcome in the ClusterOrder's `CSIDriverReady` condition (default:
+  `false`). The Helm value `csiInstall.enabled` sets it. Upgrade the
+  ClusterOrder CRD (operator-crds chart) before enabling it; an older CRD
+  drops `status.csiInstallJobs`, so the job would be launched again.
+- `OSAC_CSI_INSTALL_AAP_PROVISION_TEMPLATE` — template of that job (default:
+  `{prefix}-install-cluster-csi`). The template must exist in AAP before the
+  job is enabled; otherwise every launch fails and `CSIDriverReady` reports it.
+
 Networking controllers launch one job template per network manager task:
 `{prefix}-{task with dashes}` (e.g. `osac-create-subnet`,
 `osac-apply-network-attachment`), all running the generic playbook
@@ -124,6 +136,26 @@ Networking controllers launch one job template per network manager task:
   controller startup rather than disabling TLS verification. Restart the
   operator after an ingress CA rotation so it loads the new bundle.
 
+### Vendor CSI controller routes
+
+`OSAC_VENDOR_CONTROLLERS` maps a provider route to a vendor CSI controller's
+gRPC endpoint. VAST uses separate controller processes for block and NFS, so
+each has its own route:
+
+```text
+OSAC_VENDOR_CONTROLLERS=vast=vast-csi-controller.osac-csi-backends.svc:50051,vast/nfs=vast-csi-controller-nfs.osac-csi-backends.svc:50051
+```
+
+The Volume status selects provider `vast`; the provisioner then selects the
+protocol-specific endpoint. The Helm value is `vendorControllers`, with keys
+`vast` and `vast/nfs` as shown in `charts/operator/values.yaml`. With
+`csiInstall.enabled`, the chart routes `vast/nfs` to the `csi-backends` chart's
+NFS controller unless the value is set; `null` turns that default off.
+
+Any route from the chart, including this default, replaces an
+`OSAC_VENDOR_CONTROLLERS` value in the config Secret. Before enabling
+`csiInstall`, move the routes from the Secret to `vendorControllers`.
+
 ### Namespaces
 
 - `OSAC_CLUSTER_ORDER_NAMESPACE` — namespace for ClusterOrder resources
@@ -131,6 +163,8 @@ Networking controllers launch one job template per network manager task:
 - `OSAC_COMPUTE_INSTANCE_NAMESPACE` — namespace for ComputeInstance resources
   (optional).
 - `OSAC_TENANT_NAMESPACE` — namespace for Tenant resources (optional).
+- `OSAC_WORKLOAD_CLUSTER_NAMESPACE` — namespace of projected WorkloadCluster CRs.
+  Helm sets this to the operator's release namespace.
 - `OSAC_NETWORKING_NAMESPACE` — namespace for networking resources
   (VirtualNetwork, Subnet, SecurityGroup) (optional).
 

@@ -37,6 +37,12 @@ var runStrategyMap = map[string]publicv1.BareMetalInstanceRunStrategy{
 	"halted": publicv1.BareMetalInstanceRunStrategy_BARE_METAL_INSTANCE_RUN_STRATEGY_HALTED,
 }
 
+var secureBootMap = map[string]publicv1.BareMetalInstanceSecureBootIntention{
+	"disabled":  publicv1.BareMetalInstanceSecureBootIntention_BARE_METAL_INSTANCE_SECURE_BOOT_INTENTION_DISABLED,
+	"preferred": publicv1.BareMetalInstanceSecureBootIntention_BARE_METAL_INSTANCE_SECURE_BOOT_INTENTION_PREFERRED,
+	"required":  publicv1.BareMetalInstanceSecureBootIntention_BARE_METAL_INSTANCE_SECURE_BOOT_INTENTION_REQUIRED,
+}
+
 func Cmd() *cobra.Command {
 	runner := &runnerContext{}
 	result := &cobra.Command{
@@ -87,6 +93,12 @@ func Cmd() *cobra.Command {
 		runStrategyFlagHelp,
 	)
 	flags.StringVar(
+		&runner.args.secureBoot,
+		"secure-boot",
+		"",
+		secureBootFlagHelp,
+	)
+	flags.StringVar(
 		&runner.args.diskImage,
 		"disk-image",
 		"",
@@ -134,6 +146,7 @@ type runnerContext struct {
 		userData             string
 		userDataSecret       string
 		runStrategy          string
+		secureBoot           string
 		diskImage            string
 		instanceType         string
 		externalIPAttachment bool
@@ -158,7 +171,7 @@ func (c *runnerContext) run(cmd *cobra.Command, _ []string) error {
 	defer conn.Close()
 
 	catalogItemsClient := publicv1.NewBareMetalInstanceCatalogItemsClient(conn)
-	catalogItem, err := lookup.Find(c.args.catalogItem, "bare metal instance catalog item",
+	catalogItem, err := lookup.FindScopedOrShared(ctx, c.args.catalogItem, "bare metal instance catalog item",
 		func(filter string, limit int32) ([]*publicv1.BareMetalInstanceCatalogItem, error) {
 			resp, err := catalogItemsClient.List(ctx, publicv1.BareMetalInstanceCatalogItemsListRequest_builder{
 				Filter: proto.String(filter),
@@ -225,6 +238,13 @@ func (c *runnerContext) buildSpec(catalogItemID, catalogItemTenant string, exter
 		}
 		spec.RunStrategy = &rs
 	}
+	if c.args.secureBoot != "" {
+		secureBoot, err := fieldutil.ParseEnum(c.args.secureBoot, secureBootMap, "secure-boot")
+		if err != nil {
+			return nil, err
+		}
+		spec.SecureBoot = secureBoot
+	}
 	if externalIPAttachmentSet {
 		spec.AutoExternalIpAttachment = proto.Bool(c.args.externalIPAttachment)
 	}
@@ -278,6 +298,11 @@ const runStrategyFlagHelp = `
 _STRATEGY_ - Run strategy controlling the power state. Valid values are
 {{ bt }}Always{{ bt }} (keep powered on) and {{ bt }}Halted{{ bt }}
 (power off).
+`
+
+const secureBootFlagHelp = `
+_INTENTION_ - Secure Boot provisioning intention. Valid values are
+{{ bt }}required{{ bt }}, {{ bt }}preferred{{ bt }}, and {{ bt }}disabled{{ bt }}.
 `
 
 const diskImageFlagHelp = `

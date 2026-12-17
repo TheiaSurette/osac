@@ -25,6 +25,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,10 +37,11 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/osac-project/osac/osac-operator/api/v1alpha1"
-	"github.com/osac-project/osac/osac-operator/internal/controller/registryprobe"
+	privatev1 "github.com/osac-project/osac/proto/gen/osac/private/v1"
 )
 
 // reconcileAgentStage exercises the production observation projection and Agent
@@ -341,6 +343,97 @@ var _ = It("restarts Agent reconciliation after an optimistic binding conflict",
 	Expect(patchClient.patches).To(Equal(2), "agent patches=%d after restart, want 2", patchClient.patches)
 })
 
+var _ = It("binds a later CaaS worker after an earlier Agent patch fails", func() {
+	ctx := context.Background()
+	readyAt := metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	co := &v1alpha1.ClusterOrder{
+		ObjectMeta: metav1.ObjectMeta{Name: "order", Namespace: "osac"},
+		Spec:       v1alpha1.ClusterOrderSpec{SupportsAutomaticCaaSEndpoints: true},
+		Status: v1alpha1.ClusterOrderStatus{Conditions: []metav1.Condition{{
+			Type:               string(v1alpha1.ClusterOrderConditionManagementPublicationReady),
+			Status:             metav1.ConditionTrue,
+			LastTransitionTime: readyAt,
+		}}},
+	}
+	workers := []v1alpha1.WorkerStatus{
+		newWorkerStatus("standard", "standard", "worker-a", "bmi-a", workerPhaseWaitingForAgent),
+		newWorkerStatus("standard", "standard", "worker-b", "bmi-b", workerPhaseWaitingForAgent),
+	}
+	macs := map[string][]string{
+		"bmi-a": {"02:00:00:00:00:01"},
+		"bmi-b": {"02:00:00:00:00:02"},
+	}
+	agents := make([]client.Object, 0, len(workers))
+	bmis := make([]*privatev1.BareMetalInstance, 0, len(workers))
+	observed := &unstructured.UnstructuredList{}
+	for i := range workers {
+		w := &workers[i]
+		id := w.BareMetalInstance.ID
+		a := agentPhaseFixture("", false)
+		a.SetName(w.Name + "-agent")
+		a.SetUID(types.UID(a.GetName() + "-uid"))
+		Expect(unstructured.SetNestedSlice(a.Object, []interface{}{
+			map[string]interface{}{"macAddress": macs[id][0]},
+		}, "status", "inventory", "interfaces")).To(Succeed())
+		w.Agent = &v1alpha1.WorkerAgentReference{Name: a.GetName(), UID: string(a.GetUID())}
+		agents = append(agents, a)
+		observed.Items = append(observed.Items, *a)
+		bmis = append(bmis, privatev1.BareMetalInstance_builder{
+			Id: id,
+			Status: privatev1.BareMetalInstanceStatus_builder{
+				Conditions: []*privatev1.BareMetalInstanceCondition{
+					privatev1.BareMetalInstanceCondition_builder{
+						Type:   privatev1.BareMetalInstanceConditionType_BARE_METAL_INSTANCE_CONDITION_TYPE_READY,
+						Status: privatev1.ConditionStatus_CONDITION_STATUS_TRUE,
+					}.Build(),
+					privatev1.BareMetalInstanceCondition_builder{
+						Type:               privatev1.BareMetalInstanceConditionType_BARE_METAL_INSTANCE_CONDITION_TYPE_CONFIGURATION_APPLIED,
+						Status:             privatev1.ConditionStatus_CONDITION_STATUS_TRUE,
+						LastTransitionTime: timestamppb.New(readyAt.Time),
+					}.Build(),
+				},
+			}.Build(),
+		}.Build())
+	}
+	firstAgentKey := client.ObjectKeyFromObject(agents[0])
+	bindErr := errors.New("first Agent patch failed")
+	c := clientfake.NewClientBuilder().WithObjects(agents...).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetObjectKind().GroupVersionKind() == agentGVK && client.ObjectKeyFromObject(obj) == firstAgentKey {
+				return bindErr
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	r := &Reconciler{
+		Client: c, apiReader: c, recorder: events.NewFakeRecorder(10),
+		macResolver: func(_ context.Context, id string) []string { return macs[id] },
+	}
+	getAgent := func(key client.ObjectKey) *unstructured.Unstructured {
+		GinkgoHelper()
+		a := &unstructured.Unstructured{}
+		a.SetGroupVersionKind(agentGVK)
+		Expect(c.Get(ctx, key, a)).To(Succeed())
+		return a
+	}
+	firstWorkerBefore := workers[0].DeepCopy()
+	firstAgentBefore := getAgent(firstAgentKey)
+
+	bound, err := r.matchAndBindAgents(ctx, co, observed, workers, r.macResolver, indexWorkerBMIs(bmis))
+
+	Expect(err).To(MatchError(bindErr))
+	Expect(workers[0]).To(Equal(*firstWorkerBefore))
+	Expect(getAgent(firstAgentKey)).To(Equal(firstAgentBefore))
+	Expect(bound).To(Equal(1), "the second worker should bind in the same pass")
+	Expect(workers[1].Phase).To(Equal(workerPhaseBinding))
+	secondAgent := getAgent(client.ObjectKeyFromObject(agents[1]))
+	approved, _, err := unstructured.NestedBool(secondAgent.Object, "spec", "approved")
+	Expect(err).NotTo(HaveOccurred())
+	Expect(approved).To(BeTrue())
+	Expect(secondAgent.GetLabels()).To(HaveKeyWithValue(workerNameLabel, workers[1].Name))
+	Expect(secondAgent.GetLabels()).To(HaveKeyWithValue(agentBareMetalRoleLabel, literalTrue))
+})
+
 var _ = It("rejects ambiguous MAC associations in both directions", func() {
 	ctx := context.Background()
 	makeAgent := func(name, mac, assigned string) *unstructured.Unstructured {
@@ -600,38 +693,6 @@ var _ = It("records Agent timeout and readiness observations once", func() {
 	if delta := afterMetric.GetHistogram().GetSampleCount() - beforeMetric.GetHistogram().GetSampleCount(); delta != 1 {
 		Fail(fmt.Sprintf("readiness observations = %d, want 1", delta))
 	}
-})
-
-var _ = It("reports an unavailable worker registry result with its image context", func() {
-	fixed := metav1.NewTime(time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	deadline := metav1.NewTime(fixed.Add(agentRegistrationTimeout))
-	image := "registry.example.test/ocp/release:4.22.0"
-	w := newWorkerStatus("standard", "standard", "worker", "worker-id", workerPhaseWaitingForAgent)
-	w.RegistrationDeadline = &deadline
-	w.RegistryAccessReady = &metav1.Condition{
-		Type: registryprobe.ConditionType, Status: metav1.ConditionFalse, Reason: "ProbePending",
-		Message: "Tenant worker image source is waiting to pull " + image,
-	}
-	co := &v1alpha1.ClusterOrder{
-		ObjectMeta: metav1.ObjectMeta{Name: "caas-order", Namespace: "osac"},
-		Spec:       v1alpha1.ClusterOrderSpec{SupportsAutomaticCaaSEndpoints: true},
-		Status: v1alpha1.ClusterOrderStatus{
-			Conditions: []metav1.Condition{{
-				Type:   string(v1alpha1.ClusterOrderConditionManagementPublicationReady),
-				Status: metav1.ConditionTrue, LastTransitionTime: fixed,
-			}},
-			APIDNSRecordsPublishedTime: &fixed,
-			Jobs: []v1alpha1.NetworkJobStatus{{
-				Task: "publish_public_dns_api", Manager: v1alpha1.NetworkJobManagerNone,
-				State: v1alpha1.NetworkJobStateSucceeded,
-			}},
-		},
-	}
-	r := &Reconciler{recorder: events.NewFakeRecorder(10), NetworkingProvisioningEnabled: true}
-	got := r.checkAgentRegistrationTimeout(context.Background(), co, []v1alpha1.WorkerStatus{w}, nil, deadline.Time)
-	Expect(got[0].Phase).To(Equal(workerPhaseFailed))
-	Expect(got[0].LastFailureReason).To(Equal(eventReasonRegistryAccessTimeout))
-	Expect(got[0].LastFailureMessage).To(ContainSubstring(image))
 })
 
 var _ = It("enforces a stored registration deadline while publication is unready", func() {
