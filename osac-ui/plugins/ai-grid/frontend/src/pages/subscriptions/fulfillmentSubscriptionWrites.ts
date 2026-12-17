@@ -8,13 +8,16 @@ import {
   update,
 } from '../../gen-fulfillment/osac/public/v1/subscriptions_service-Subscriptions_connectquery';
 import { get as getTenant } from '../../gen-fulfillment/osac/public/v1/tenants_service-Tenants_connectquery';
-import { SubscriptionSchema as PublicSubscriptionSchema } from '../../gen-fulfillment/osac/public/v1/subscription_type_pb';
+import {
+  SubscriptionSchema as PublicSubscriptionSchema,
+  type Subscription as PublicSubscription,
+} from '../../gen-fulfillment/osac/public/v1/subscription_type_pb';
 import { SubscriptionSchema, type Subscription } from '../../gen/ai_grid/v1/subscription_type_pb';
 import type { BackgroundWritesValue } from '../../notifications/useBackgroundWrites';
 import {
+  fulfillmentSubscriptionFields,
   holdsSent,
-  sentSubscriptionFields,
-  subscriptionFields,
+  sentFulfillmentSubscriptionFields,
   type WriteFields,
 } from '../../notifications/writeFields';
 
@@ -47,15 +50,17 @@ export const loadFulfillmentSubscription = async (transport: Transport, id: stri
 const unknownOutcome = (id: string, cause?: unknown) =>
   new ConnectError(`Unable to confirm the write for subscription ${id}.`, Code.Unavailable, undefined, [], cause);
 
-const verifySaved = async (transport: Transport, id: string, expected: WriteFields, minimumVersion: number) => {
-  try {
-    const saved = await loadFulfillmentSubscription(transport, id);
-    const version = saved.metadata?.version ?? 0;
-    if (version >= minimumVersion && holdsSent(expected, subscriptionFields(saved))) return;
-  } catch (cause) {
-    throw unknownOutcome(id, cause);
+const verifiedVersion = (
+  saved: PublicSubscription | undefined,
+  id: string,
+  expected: WriteFields,
+  minimumVersion: number,
+) => {
+  const version = saved?.metadata?.version ?? 0;
+  if (saved?.id !== id || version < minimumVersion || !holdsSent(expected, fulfillmentSubscriptionFields(saved))) {
+    throw unknownOutcome(id);
   }
-  throw unknownOutcome(id);
+  return version;
 };
 
 const versionOf = ({ id, metadata }: Subscription) => {
@@ -77,7 +82,8 @@ export const fulfillmentSubscriptionWrites = (
     create: async (object: Subscription, name: string, signal: AbortSignal, draft?: unknown, organization?: string) => {
       await verifyTenant(object, signal);
       signal.throwIfAborted();
-      const expected = sentSubscriptionFields(object);
+      const publicObject = toPublic(object);
+      const expected = sentFulfillmentSubscriptionFields(publicObject);
       return submitWrite(
         {
           subject: 'subscription',
@@ -90,8 +96,8 @@ export const fulfillmentSubscriptionWrites = (
           organization,
         },
         async () => {
-          await callUnaryMethod(transport, create, { object: toPublic(object) });
-          await verifySaved(transport, object.id, expected, 1);
+          const response = await callUnaryMethod(transport, create, { object: publicObject });
+          verifiedVersion(response.object, object.id, expected, 1);
         },
       );
     },
@@ -106,8 +112,8 @@ export const fulfillmentSubscriptionWrites = (
       if (!paths.length) throw new ConnectError('No subscription changes to save.', Code.InvalidArgument);
       await verifyTenant(object, signal);
       signal.throwIfAborted();
-      const expected = sentSubscriptionFields(object, paths);
       const publicObject = toPublic(object);
+      const expected = sentFulfillmentSubscriptionFields(publicObject, paths);
       // Write only the changed values, even for subfields of spec. Keep the tenant ID for the
       // authorization check above; it is immutable and does not belong in the mutation payload.
       return submitWrite(
@@ -143,8 +149,7 @@ export const fulfillmentSubscriptionWrites = (
             updateMask: { paths },
             lock: true,
           });
-          await verifySaved(transport, object.id, expected, version);
-          return response.object?.metadata?.version;
+          return verifiedVersion(response.object, object.id, expected, version);
         },
         undefined,
         (savedVersion) => savedVersion,

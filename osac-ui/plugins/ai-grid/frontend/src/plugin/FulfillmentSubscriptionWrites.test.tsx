@@ -44,6 +44,7 @@ interface FixtureOptions {
   subscriptionsPaused?: boolean;
   finalizer?: boolean;
   equivalentUpdate?: boolean;
+  concurrentEdit?: boolean;
 }
 
 const setup = (path: string, options: FixtureOptions = {}) => {
@@ -104,7 +105,17 @@ const setup = (path: string, options: FixtureOptions = {}) => {
           );
         }
         const { object } = input as { object: typeof initial };
-        subscription = { ...object, metadata: { ...object.metadata, version: 1 }, status: { phase: 'Active' } };
+        const modelRefs = object.spec.modelRefs.map((ref) => ({
+          ...ref,
+          namespace: ref.namespace || 'custom-maas',
+          modelId: ref.name,
+        }));
+        subscription = {
+          ...object,
+          metadata: { ...object.metadata, version: 1 },
+          spec: { ...object.spec, modelRefs },
+          status: { phase: 'Active' },
+        };
         return Response.json({ object: subscription, authPolicy: { id: 'new-research-policy' } });
       }
       case `${publicApi}.Subscriptions/Update`: {
@@ -123,7 +134,15 @@ const setup = (path: string, options: FixtureOptions = {}) => {
         };
         if (options.writeStatus === 500)
           return Response.json({ code: 'internal', message: 'Response enrichment failed' }, { status: 500 });
-        return Response.json({ object: subscription });
+        const response = Response.json({ object: subscription });
+        if (options.concurrentEdit) {
+          subscription = {
+            ...subscription,
+            metadata: { ...subscription.metadata, version: 15 },
+            spec: { ...subscription.spec, priority: 99 },
+          };
+        }
+        return response;
       }
       case `${publicApi}.Subscriptions/Delete`:
         subscription = options.finalizer
@@ -193,6 +212,19 @@ const openAction = async (user: ReturnType<typeof userEvent.setup>, action: stri
   await user.click(await screen.findByRole('button', { name: 'Actions for research' }));
   await user.click(screen.getByRole('menuitem', { name: action }));
 };
+
+it('acknowledges the saved revision when a later read returns a concurrent edit', async () => {
+  const user = userEvent.setup();
+  const messages = setup(`${list}/view/research`, { concurrentEdit: true });
+  await openAction(user, 'Edit');
+  await user.clear(await screen.findByRole('spinbutton', { name: 'Priority' }));
+  await user.type(screen.getByRole('spinbutton', { name: 'Priority' }), '42');
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+  await waitFor(() => expect(screen.getByTestId('subscription-priority')).toHaveTextContent('99'));
+  expect(messages.filter(({ method }) => method.endsWith('.Subscriptions/Update'))).toHaveLength(1);
+});
 
 const addOwner = async (user: ReturnType<typeof userEvent.setup>, which: 'group' | 'user', name: string) => {
   await user.click(screen.getByRole('combobox', { name: which === 'group' ? 'Groups' : 'Users' }));

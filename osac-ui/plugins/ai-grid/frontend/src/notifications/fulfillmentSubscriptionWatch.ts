@@ -8,7 +8,7 @@ import {
   type SubscriptionsGetResponse,
 } from '../gen/ai_grid/v1/subscriptions_service_pb';
 import { readyConditionOf } from '../pages/subscriptions/subscriptionText';
-import { holdsSent, subscriptionFields, type WriteFields } from './writeFields';
+import { fulfillmentSubscriptionFields, holdsSent, type WriteFields } from './writeFields';
 import { READBACK_MS, READY_MS, type SubscriptionStatusView } from './writeWatches';
 import type { NotifyInput } from './useNotifications';
 import type { WriteTarget } from './writeText';
@@ -52,16 +52,16 @@ export const readFulfillmentSubscriptionStatus = async (
 ): Promise<PublicSubscriptionStatus | undefined> => {
   try {
     const answer = await callUnaryMethod(transport, get, { id }, { signal });
-    const info = fromJson(SubscriptionsGetResponseSchema, toJson(PublicGetSchema, answer), {
-      ignoreUnknownFields: true,
-    });
-    const { object } = info;
+    const { object } = answer;
     if (object?.id !== id || !object.metadata?.version || object.metadata.version < 0) {
       throw new ConnectError(`Fulfillment returned an invalid status for subscription ${id}.`, Code.DataLoss);
     }
+    const info = fromJson(SubscriptionsGetResponseSchema, toJson(PublicGetSchema, answer), {
+      ignoreUnknownFields: true,
+    });
     return {
       version: object.metadata.version,
-      fields: subscriptionFields(object),
+      fields: fulfillmentSubscriptionFields(object),
       deleting: !!object.metadata.deletionTimestamp,
       ...delivery(info),
     };
@@ -149,7 +149,11 @@ export const evaluateFulfillmentSubscription = async (
   } catch (error) {
     const code = ConnectError.from(error).code;
     if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
-      return hold(target, 'Access to its Fulfillment status was lost. Check the operation before retrying.');
+      return stage === 'readback' || stage === 'deleting'
+        ? hold(target, 'Access to its Fulfillment status was lost. Check the operation before retrying.')
+        : finished(
+            unverifiedSubscriptionNotice(target, 'The write was saved, but access to its Fulfillment status was lost.'),
+          );
     }
     if (!expired) return wait;
     if (stage === 'readback' || stage === 'deleting') {

@@ -8,6 +8,7 @@ import {
   ModelSchema as PublicModelSchema,
   type Model as PublicModel,
 } from '../gen-fulfillment/osac/public/v1/model_type_pb';
+import type { Subscription as PublicSubscription } from '../gen-fulfillment/osac/public/v1/subscription_type_pb';
 import { ModelSchema, type Model } from '../gen/ai_grid/v1/model_type_pb';
 import { SubscriptionSchema, type Subscription } from '../gen/ai_grid/v1/subscription_type_pb';
 import { RUNTIME_ARGS_ENV, runtimeArgsOf } from '../pages/models/fields/runtimeArgs';
@@ -133,7 +134,6 @@ const bareGroups = (groups: readonly string[], organization: string) =>
  * name) are left out.
  */
 export const subscriptionFields = (subscription: Subscription): WriteFields => {
-  const annotations = subscription.metadata?.annotations ?? {};
   const spec = subscription.spec;
   const models = [...(spec?.modelRefs ?? [])]
     .map((ref) => ({
@@ -143,6 +143,11 @@ export const subscriptionFields = (subscription: Subscription): WriteFields => {
       limits: ref.unlimited ? [] : ref.tokenRateLimits.map((l) => `${String(l.limit)}/${l.window}`),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  return { ...subscriptionCoreFields(subscription), models: JSON.stringify(models) };
+};
+
+const subscriptionCoreFields = ({ metadata, spec }: Subscription | PublicSubscription): WriteFields => {
+  const annotations = metadata?.annotations ?? {};
   return {
     displayName: annotations[DISPLAY_NAME] ?? '',
     description: annotations[DESCRIPTION] ?? '',
@@ -151,7 +156,6 @@ export const subscriptionFields = (subscription: Subscription): WriteFields => {
     inferencePriority: spec?.inferencePriority === undefined ? '' : String(spec.inferencePriority),
     organization: spec?.organization?.id ?? '',
     priority: String(spec?.priority ?? 0),
-    models: JSON.stringify(models),
   };
 };
 
@@ -177,6 +181,53 @@ export const sentSubscriptionFields = (
         paths.flatMap((p) => subscriptionPathFields[p] ?? []),
       )
     : all;
+};
+
+type PublicModelRefs = NonNullable<PublicSubscription['spec']>['modelRefs'];
+
+const fulfillmentModelRefs = (refs: PublicModelRefs) =>
+  JSON.stringify(
+    refs.map((ref) => ({
+      name: ref.name,
+      unlimited: ref.unlimited,
+      limits: ref.unlimited ? [] : ref.tokenRateLimits.map(({ limit, window }) => [String(limit), window]),
+      billingRate: ref.billingRate?.perToken ?? '',
+      guardrails: ref.guardrails
+        .filter(({ refName }) => refName !== '')
+        .map(({ refName, checks }) => [refName, checks]),
+    })),
+  );
+
+const modelRefNamespaceField = (index: number) => `modelRefs.${index}.namespace`;
+const localModelRefField = (index: number) => `modelRefs.${index}.localModel`;
+
+export const fulfillmentSubscriptionFields = (subscription: PublicSubscription): WriteFields => {
+  const refs = subscription.spec?.modelRefs ?? [];
+  const fields: WriteFields = { ...subscriptionCoreFields(subscription), modelRefs: fulfillmentModelRefs(refs) };
+  refs.forEach((ref, index) => {
+    fields[modelRefNamespaceField(index)] = ref.namespace;
+    // Fulfillment only joins model IDs for references in its configured MaaS namespace.
+    if (!ref.namespace || ref.modelId === ref.name) fields[localModelRefField(index)] = ref.name;
+  });
+  return fields;
+};
+
+export const sentFulfillmentSubscriptionFields = (subscription: PublicSubscription, paths?: string[]): WriteFields => {
+  const refs = subscription.spec?.modelRefs ?? [];
+  const modelFields: WriteFields = { modelRefs: fulfillmentModelRefs(refs) };
+  refs.forEach((ref, index) => {
+    if (ref.namespace) modelFields[modelRefNamespaceField(index)] = ref.namespace;
+    else modelFields[localModelRefField(index)] = ref.name;
+  });
+  const fields = { ...subscriptionCoreFields(subscription), ...modelFields };
+  return paths
+    ? pick(
+        fields,
+        paths.flatMap((path) =>
+          path === 'spec.model_refs' ? Object.keys(modelFields) : (subscriptionPathFields[path] ?? []),
+        ),
+      )
+    : fields;
 };
 
 /** Whether the object read back holds every field the write sent; a write that sent none matches. */

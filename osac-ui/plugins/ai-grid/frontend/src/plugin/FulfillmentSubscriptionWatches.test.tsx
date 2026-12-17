@@ -1,10 +1,13 @@
+import { create } from '@bufbuild/protobuf';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import AIGridContextProvider from './AIGridContextProvider';
 import AIGridRoutes from './AIGridRoutes';
-import { READY_MS } from '../notifications/writeWatches';
+import { SubscriptionSchema } from '../gen-fulfillment/osac/public/v1/subscription_type_pb';
+import { sentFulfillmentSubscriptionFields, type WriteFields } from '../notifications/writeFields';
+import { READBACK_MS, READY_MS } from '../notifications/writeWatches';
 import { watchesKey } from '../notifications/storageKeys';
 import type { WriteOp } from '../notifications/writeText';
 
@@ -28,6 +31,7 @@ const setup = ({
   initialStatus,
   routing,
   authorized = true,
+  expected = { displayName: '' },
   answer = () => result('Active'),
 }: {
   op?: WriteOp;
@@ -37,6 +41,7 @@ const setup = ({
   initialStatus?: string;
   routing?: { subscriptions: 'fulfillment'; models: 'fulfillment' };
   authorized?: boolean;
+  expected?: WriteFields;
   answer?: () => Response;
 } = {}) => {
   if (!resumed)
@@ -53,7 +58,7 @@ const setup = ({
           id: 'research',
           name: 'research',
           version: 1,
-          expected: { displayName: '' },
+          expected,
           initialStatus,
         },
       ]),
@@ -150,6 +155,54 @@ it('reconciles a lost edit against advanced matching fields and reports a new ac
   ]);
 });
 
+const wantedRef = {
+  name: 'granite',
+  unlimited: true,
+  billingRate: { perToken: '0.07' },
+  guardrails: [{ refName: 'guard', checks: ['input'] }],
+};
+
+const expectedModelRef = (namespace = '') =>
+  sentFulfillmentSubscriptionFields(
+    create(SubscriptionSchema, { spec: { modelRefs: [{ ...wantedRef, namespace }] } }),
+    ['spec.model_refs'],
+  );
+
+it('reconciles an implicit model namespace with a model joined by Fulfillment', async () => {
+  setup({
+    op: 'update',
+    stage: 'readback',
+    expected: expectedModelRef(),
+    answer: () =>
+      Response.json({
+        object: { ...object, spec: { modelRefs: [{ ...wantedRef, namespace: 'custom-maas', modelId: 'granite' }] } },
+      }),
+  });
+  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+});
+
+it.each([
+  ['namespace', '', { ...wantedRef, namespace: 'other' }],
+  ['billing rate', 'maas', { ...wantedRef, namespace: 'maas', billingRate: { perToken: '0.08' } }],
+  ['guardrails', 'maas', { ...wantedRef, namespace: 'maas', guardrails: [{ refName: 'guard', checks: ['output'] }] }],
+] as const)(
+  'does not confirm a lost edit with a different model reference %s',
+  async (_field, namespace, returnedRef) => {
+    setup({
+      op: 'update',
+      since: Date.now() - READBACK_MS,
+      stage: 'readback',
+      expected: expectedModelRef(namespace),
+      answer: () => Response.json({ object: { ...object, spec: { modelRefs: [returnedRef] } } }),
+    });
+    expect(await screen.findByText(/Fulfillment did not return the expected subscription fields/)).toBeVisible();
+    expect(screen.queryByText('Changes to subscription research saved')).not.toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem(watchesKey(owner)) ?? '[]')).toEqual([
+      expect.objectContaining({ stage: 'readback', unconfirmed: true }),
+    ]);
+  },
+);
+
 it('reports a finalizing subscription as requested and confirms deletion after reload', async () => {
   const reads = setup({
     op: 'delete',
@@ -192,6 +245,21 @@ it('retains an unknown operation after access loss without a provider readback o
   expect(requests).not.toContain(`${providerService}/Get`);
   expect(requests).not.toContain(`${providerService}/Create`);
 });
+
+it.each([
+  ['create', 'ready', 'permission_denied', 403],
+  ['update', 'changes', 'unauthenticated', 401],
+] as const)(
+  'ends the status watch for an acknowledged %s after losing read access',
+  async (op, stage, code, status) => {
+    setup({ op, stage, answer: () => Response.json({ code }, { status }) });
+
+    expect(
+      await screen.findByText('The write was saved, but access to its Fulfillment status was lost.'),
+    ).toBeVisible();
+    expect(JSON.parse(sessionStorage.getItem(watchesKey(owner)) ?? '[]')).toEqual([]);
+  },
+);
 
 it('does not resume administrative public watches for a non-provider identity', async () => {
   const requests = setup({ authorized: false });
