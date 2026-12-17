@@ -86,6 +86,40 @@ it('checks hub OAuth when the initial dashboard list has no hub token', async ()
   await waitFor(() => expect(checkHubAuth).toHaveBeenCalledTimes(1));
 });
 
+it('retries the dashboard list once when the hub grant is already available', async () => {
+  const service = withMonitoring('ai-grid', hub);
+  service.config.monitoring.hubOAuthEnabled = true;
+  const list = vi
+    .spyOn(service, 'listMonitoringDashboards')
+    .mockRejectedValueOnce(new RelayedError(401, 'hub authentication is required'));
+  const checkHubAuth = vi.fn().mockResolvedValue(false);
+  render(
+    <MemoryRouter>
+      <MonitoringPage service={service} checkHubAuth={checkHubAuth} />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByTestId('perses-dashboard')).toHaveTextContent('ai-grid/dashboard-1-fleet-admin');
+  expect(checkHubAuth).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it('shows the Perses error if the dashboard list still returns 401 after verifying the hub grant', async () => {
+  const service = withMonitoring('ai-grid', hub);
+  service.config.monitoring.hubOAuthEnabled = true;
+  const list = vi
+    .spyOn(service, 'listMonitoringDashboards')
+    .mockRejectedValue(new RelayedError(401, 'Perses refused the token'));
+  const checkHubAuth = vi.fn().mockResolvedValue(false);
+  render(
+    <MemoryRouter>
+      <MonitoringPage service={service} checkHubAuth={checkHubAuth} />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Perses refused the token')).toBeVisible();
+  expect(checkHubAuth).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
 it('shares one hub authentication check when several dashboard panels are rejected', async () => {
   const service = withMonitoring('ai-grid', hub);
   service.config.monitoring.hubOAuthEnabled = true;

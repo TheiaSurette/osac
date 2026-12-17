@@ -41,6 +41,7 @@ import (
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/externalipattachment"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/fabricdomain"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/hub"
+	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/identityprovider"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/instancetype"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/natgateway"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/secret"
@@ -50,6 +51,7 @@ import (
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/subnet"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/tenant"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/virtualnetwork"
+	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/create/workloadcluster"
 	"github.com/osac-project/osac/fulfillment-service/internal/cmd/cli/help"
 	"github.com/osac-project/osac/fulfillment-service/internal/config"
 	"github.com/osac-project/osac/fulfillment-service/internal/logging"
@@ -79,6 +81,7 @@ func Cmd() *cobra.Command {
 	result.AddCommand(externalipattachment.Cmd())
 	result.AddCommand(fabricdomain.Cmd())
 	result.AddCommand(help.MarkPrivateAPI(hub.Cmd()))
+	result.AddCommand(identityprovider.Cmd())
 	result.AddCommand(help.MarkPrivateAPI(instancetype.Cmd()))
 	result.AddCommand(natgateway.Cmd())
 	result.AddCommand(virtualnetwork.Cmd())
@@ -88,6 +91,7 @@ func Cmd() *cobra.Command {
 	result.AddCommand(help.MarkPrivateAPI(tenant.Cmd()))
 	result.AddCommand(help.MarkPrivateAPI(storagebackend.Cmd()))
 	result.AddCommand(help.MarkPrivateAPI(storagetier.Cmd()))
+	result.AddCommand(help.MarkPrivateAPI(workloadcluster.Cmd()))
 	flags := result.Flags()
 	flags.StringVarP(
 		&runner.args.file,

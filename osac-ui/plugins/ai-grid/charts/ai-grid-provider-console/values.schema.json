@@ -144,6 +144,9 @@
           "additionalProperties": false,
           "properties": {
             "url": { "type": "string" },
+            "apiUrl": { "type": "string" },
+            "caBundleConfigMapName": { "type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$" },
+            "caBundleKey": { "type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[A-Za-z0-9._-]+$", "not": { "pattern": "^(\\.|\\.\\..*)$" } },
             "clientId": { "type": "string" },
             "existingSecret": { "type": "string" },
             "existingSecretKey": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },

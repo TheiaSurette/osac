@@ -157,6 +157,71 @@ func TestHandleStatusAndCallback(t *testing.T) {
 	}
 }
 
+func TestHandleStatusUsesTheTokenPublishedByAConcurrentCallback(t *testing.T) {
+	checkingOldToken := make(chan struct{})
+	rejectOldToken := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"new-hub-token","expires_in":60}`))
+	})
+	mux.HandleFunc("/apis/user.openshift.io/v1/users/~", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer old-hub-token":
+			close(checkingOldToken)
+			select {
+			case <-rejectOldToken:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		case "Bearer new-hub-token":
+			_, _ = w.Write([]byte(`{"metadata":{"name":"provider-admin"}}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	svc, err := newTestService(srv.URL, "https://ui.example.com/ai-grid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := Caller{Subject: "test-osac-id", Username: "provider-admin"}
+	authURL, err := svc.beginFlow(caller, svc.cfg.ReturnDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.cache.Set(caller, "old-hub-token", time.Minute)
+	status := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.HandleStatus(status, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/hub-auth", nil), caller)
+	}()
+	select {
+	case <-checkingOldToken:
+	case <-done:
+		t.Fatalf("status completed before checking the old token: %d", status.Code)
+	}
+	callback := httptest.NewRecorder()
+	svc.HandleCallback(callback, httptest.NewRequest(http.MethodGet, "/oauth/callback?code=fixture&state="+redirect.Query().Get("state"), nil))
+	close(rejectOldToken)
+	<-done
+	if callback.Code != http.StatusFound {
+		t.Fatalf("callback returned %d: %s", callback.Code, callback.Body.String())
+	}
+	if status.Code != http.StatusOK || status.Header().Get(ChallengeHeader) != "" {
+		t.Fatalf("status returned %d and headers %v after callback", status.Code, status.Header())
+	}
+	// A request that saw an empty cache before the callback must also skip challenge creation.
+	if authURL, err := svc.beginFlow(caller, svc.cfg.ReturnDefault); err != nil || authURL != "" {
+		t.Fatalf("began a flow for the authenticated caller: %q, %v", authURL, err)
+	}
+}
+
 func TestHandleCallbackRejectsIdentityMismatch(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, _ *http.Request) {
@@ -207,7 +272,9 @@ func TestPendingFlowExpiry(t *testing.T) {
 	}
 	now := time.Unix(1000, 0)
 	svc.now = func() time.Time { return now }
-	svc.putFlow("s1", pendingFlow{Verifier: "v", Caller: Caller{Subject: "sub", Username: "test-user"}, ReturnTo: "/"})
+	if !svc.putFlowIfUnauthenticated("s1", pendingFlow{Verifier: "v", Caller: Caller{Subject: "sub", Username: "test-user"}, ReturnTo: "/"}) {
+		t.Fatal("expected a pending flow")
+	}
 	now = now.Add(flowTTL + time.Second)
 	if _, ok := svc.takeFlow("s1"); ok {
 		t.Fatal("expected expired flow")

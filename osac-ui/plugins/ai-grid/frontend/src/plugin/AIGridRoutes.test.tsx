@@ -519,21 +519,39 @@ const modelReply = (id: string) => (path: string) => {
   return unexpectedRequest(path);
 };
 
-it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', async (id) => {
-  const path = `${modelsUrl}/view/${id}`;
+it.each([
+  ['deploy', 'view/deploy'],
+  ['view', 'view/view'],
+  ['edit', 'view/edit/details'],
+  ['Edit', 'view/Edit/details'],
+])('loads a direct link to view model %s', async (id, route) => {
+  const path = `${modelsUrl}/${route}`;
   setup(path, true, modelReply(id));
 
   expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
   expect(screen.getByLabelText('Current path').textContent).toBe(path);
 });
 
-it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', async (id) => {
+it.each([
+  ['deploy', 'view/deploy'],
+  ['view', 'view/view'],
+  ['edit', 'view/edit/details'],
+  ['Edit', 'view/Edit/details'],
+])('loads a direct link to edit model %s', async (id, details) => {
   const path = `${modelsUrl}/edit/${id}`;
   setup(path, true, modelReply(id));
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Edit model' })).toBeVisible();
-  expect(screen.getByRole('link', { name: id })).toHaveAttribute('href', `${modelsUrl}/view/${id}`);
+  expect(screen.getByRole('link', { name: id })).toHaveAttribute('href', `${modelsUrl}/${details}`);
   expect(screen.getByLabelText('Current path').textContent).toBe(path);
+});
+
+it('opens the edit wizard for model view from its legacy edit bookmark', async () => {
+  setup(`${modelsUrl}/view/edit?from=bookmark#edit`, true, modelReply('view'));
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Edit model' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'view' })).toHaveAttribute('href', `${modelsUrl}/view/view`);
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/edit/view?from=bookmark#edit`);
 });
 
 it('opens the creation wizard at the canonical deploy path', async () => {
@@ -559,6 +577,7 @@ it('keeps a draft in the model wizard when a routing refresh pauses cluster writ
 it.each([
   ['/extensions/ai-grid', '/extensions/ai-grid/overview'],
   [`${modelsUrl}/granite`, `${modelsUrl}/view/granite`],
+  [`${modelsUrl}/edit`, `${modelsUrl}/view/edit/details`],
   [`${modelsUrl}/granite/edit`, `${modelsUrl}/edit/granite`],
   [`${modelsUrl}/deploy/edit`, `${modelsUrl}/edit/deploy`],
 ])('replaces the bookmark %s and preserves its URL suffix', async (legacy, canonical) => {
@@ -655,10 +674,15 @@ it('links a write notification for the model named deploy to its details', async
 });
 
 it.each([
-  ['/models/deploy', 'View model', 'deploy'],
-  ['/extensions/ai-grid/models/widget', 'View model', 'widget'],
-  ['/extensions/ai-grid/models/view/widget', 'Open model', 'widget'],
-])('opens the stored history action %s after reload', async (to, title, id) => {
+  ['/models/deploy', 'View model', 'deploy', 'view/deploy', 'deploy'],
+  [`${modelsUrl}/widget`, 'View model', 'widget', 'view/widget', 'widget'],
+  [`${modelsUrl}/view/widget`, 'Open model', 'widget', 'view/widget', 'widget'],
+  [`${modelsUrl}/view/edit`, 'View model', 'edit', 'view/edit/details', 'edit'],
+  ['/models/edit', 'View model', 'edit', 'view/edit/details', 'edit'],
+  ['/models/view/edit', 'Edit model', 'view', 'edit/view', 'Edit model'],
+  [`${modelsUrl}/view/edit`, 'Edit model', 'view', 'edit/view', 'Edit model'],
+  [`${modelsUrl}/view/edit/details`, 'View model', 'edit', 'view/edit/details', 'edit'],
+])('opens the stored history action %s (%s) after reload', async (to, title, id, route, heading) => {
   sessionStorage.setItem(
     notificationsKey('tester'),
     JSON.stringify([
@@ -677,8 +701,8 @@ it.each([
   const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
   await userEvent.click(within(history).getByRole('button', { name: title }));
 
-  expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
-  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/view/${id}?tab=deployment#details`);
+  expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeVisible();
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/${route}?tab=deployment#details`);
 });
 
 const subscriptionsUrl = '/extensions/ai-grid/subscriptions';
