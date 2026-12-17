@@ -3,6 +3,7 @@ import type { Interceptor, Transport } from '@connectrpc/connect';
 import { TransportProvider } from '@connectrpc/connect-query';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createConsoleTransport, sessionCheck } from './transport';
+import { FulfillmentTransportOverride } from '../../plugin/fulfillmentTransport';
 
 /**
  * A transport built with the console's interceptors (the session check), as fakeClients takes
@@ -31,7 +32,12 @@ export const BackendProvider: React.FC<Props> = ({ children, transport, checkSes
   );
   return (
     <TransportProvider transport={used}>
-      <QueryClientProvider client={queryClient ?? localClient}>{children}</QueryClientProvider>
+      {/* A test's transport also answers OSAC Fulfillment (fakeClients registers it), so the
+          pages' fulfillment reads use it through useFulfillmentTransport; the browser passes no
+          transport, leaves the override null, and builds the real /api/fulfillment transport. */}
+      <FulfillmentTransportOverride value={transport ? used : null}>
+        <QueryClientProvider client={queryClient ?? localClient}>{children}</QueryClientProvider>
+      </FulfillmentTransportOverride>
     </TransportProvider>
   );
 };

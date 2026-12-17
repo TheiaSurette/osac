@@ -61,7 +61,7 @@ export const MembershipModal: React.FC<Props> = ({ cluster, join, onConfirm, onC
   const [role, setRole] = useState<ClusterRole | ''>(defaultRole(cluster));
   const [fixedRole, setFixedRole] = useState(keptRole(cluster));
   const [touched, setTouched] = useState({ location: false, role: false });
-  // Add is a form, titled as one; Remove is a confirmation, so a question (frontend/AGENTS.md, Wording).
+  // Add is a form, titled as one; Remove is a confirmation, so a question.
   const title = join ? 'Add cluster to AI grid' : `Remove ${cluster.name} from AI grid?`;
   const locationInvalid = locationError(location.trim());
   const shownLocationError = touched.location ? locationInvalid : undefined;

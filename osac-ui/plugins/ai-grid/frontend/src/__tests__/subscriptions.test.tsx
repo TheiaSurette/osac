@@ -19,7 +19,7 @@ import { GLOBEX_ID, tenantObject, tenantsOf } from './connectTenants';
 import { MockConsoleService } from '../api/MockConsoleService';
 import { ConditionStatus } from '../gen/ai_grid/v1/condition_type_pb';
 import { SubscriptionSchema, type Subscription } from '../gen/ai_grid/v1/subscription_type_pb';
-import { ModelClusterStatusSchema, ModelPhase, ModelState, ModelViewTarget } from '../gen/ai_grid/v1/model_type_pb';
+import { ModelLabelSelectorRequirementSchema, ModelPhase, ModelState } from '../gen/ai_grid/v1/model_type_pb';
 import { DISPLAY_NAME } from '../pages/models/modelView';
 import { notificationsKey, watchesKey } from '../notifications/storageKeys';
 import { getSubscriptionViewUrl } from '../utilities/maasGovernanceNavigation';
@@ -184,13 +184,16 @@ describe('administrator subscription flows', () => {
     expect(screen.queryByTestId('subscription-groups-expanded-panel')).not.toBeInTheDocument();
   });
 
-  it('lists the clusters a model is deployed to by name, not their location labels', async () => {
+  it('lists the clusters a model is deployed to by its spec placement, which Fulfillment serves', async () => {
     const user = userEvent.setup();
     const service = seeded();
-    // The model's status names two clusters but one location label value: the cell must show the clusters.
+    // The view reads the model's spec placement (placementClusterNames: `name In [...]`), the
+    // shape git-mode Fulfillment accepts — not the status placement the BFF served.
     const granite = fleetOf(service).find('granite-3-8b');
-    granite.status!.placement!.selectedClusters = ['site1', 'site2'];
-    granite.status!.placement!.locations = ['us-east'];
+    granite.spec!.placement!.labelSelector!.matchExpressions = [
+      create(ModelLabelSelectorRequirementSchema, { key: 'name', operator: 'In', values: ['site1', 'site2'] }),
+    ];
+    granite.status!.placement!.selectedClusters = ['site1'];
     renderAt('/subscriptions', service);
     const table = await screen.findByTestId('subscriptions-table');
     const row = within(table).getByRole('link', { name: 'Engineering' }).closest('tr')!;
@@ -199,7 +202,6 @@ describe('administrator subscription flows', () => {
       'expanded-subscription-model-clusters',
     );
     expect(cell).toHaveTextContent('site1site2');
-    expect(cell).not.toHaveTextContent('us-east');
   });
 
   it('shows a ref the backend joined to no model without clusters, and an unlimited model as Unlimited', async () => {
@@ -575,7 +577,7 @@ describe('administrator subscription flows', () => {
   });
 });
 
-it('requires an organization and shows it in the table', async () => {
+it('auto-selects an organization and shows it in the table', async () => {
   const service = seeded();
   stored(service, 'data-science').spec!.organization = {
     $typeName: 'ai_grid.v1.SubscriptionOrganization',
@@ -584,25 +586,19 @@ it('requires an organization and shows it in the table', async () => {
   const user = userEvent.setup();
   renderAt('/subscriptions/create', service);
   await fillNewSubscription(user);
-  const create = screen.getByTestId('create-subscription-button');
-  expect(create).toBeDisabled();
-  // Tabbing past the empty select says why Create is disabled.
+  // The form picks an organization by itself: the one the Fulfillment Tenants list answers first
+  // (a `shared` tenant when the console serves one), so Create is ready without the select.
   const organization = screen.getByRole('combobox', { name: 'Organization' });
-  expect(screen.queryByText('Select an organization.')).not.toBeInTheDocument();
-  organization.focus();
-  await user.tab();
-  expect(organization).toHaveAttribute('aria-invalid', 'true');
-  expect(screen.getByText('Select an organization.')).toBeVisible();
-  await pickOrganization(user, 'globex-research');
-  expect(organization).toHaveAttribute('aria-invalid', 'false');
-  expect(screen.getByRole('combobox', { name: 'Organization' })).toHaveValue('globex-research');
+  const create = screen.getByTestId('create-subscription-button');
   expect(create).toBeEnabled();
+  expect(organization).toHaveAttribute('aria-invalid', 'false');
+  expect(organization).toHaveValue('acme-robotics');
   await user.click(create);
 
   const table = await screen.findByTestId('subscriptions-table');
   const rowOf = async (name: string) => (await within(table).findByRole('link', { name })).closest('tr')!;
   expect(within(table).getByRole('columnheader', { name: /Organization/ })).toBeVisible();
-  expect(await rowOf('Test team')).toHaveTextContent('globex-research');
+  expect(await rowOf('Test team')).toHaveTextContent('acme-robotics');
   expect(await rowOf('Engineering')).toHaveTextContent('acme-robotics');
   // An organization the backend doesn't list is marked missing, with its id and what to do in the tooltip.
   const retired = within(await rowOf('Data science')).getByTestId('subscription-organization-missing');
@@ -611,7 +607,7 @@ it('requires an organization and shows it in the table', async () => {
   expect(await screen.findByRole('tooltip')).toHaveTextContent(
     'No organization has the ID retired-org. It was deleted, or created again with a new ID. The organization of a subscription can’t be changed, so delete this subscription and create it again for the organization.',
   );
-  expect(stored(service, 'test-team').spec?.organization?.id).toBe('8d2e7b31-0c4f-4a9d-b5e6-7f8a9b0c1d2e');
+  expect(stored(service, 'test-team').spec?.organization?.id).toBe('3f1c9a72-5b6e-4d2a-8c01-2d3e4f5a6b7c');
 });
 
 it('names an organization without a name by its id, as the select shows it, for the notification that the subscription is active', async () => {
@@ -837,7 +833,7 @@ it('says creating is not available on a backend without subscriptions', async ()
   await fillNewSubscription(user);
   await pickOrganization(user, 'acme-robotics');
   await user.click(screen.getByTestId('create-subscription-button'));
-  expect(await screen.findByText('Creating subscriptions is not available on this AI grid backend.')).toBeVisible();
+  expect(await screen.findByText('Creating subscriptions is not available.')).toBeVisible();
   expect(screen.getByText('Unable to create subscription')).toBeVisible();
 });
 
@@ -907,27 +903,29 @@ describe('the models the pages read', () => {
     return () => list.mock.calls.map(([request]) => request.filter);
   };
 
-  it('lists only the models the listed subscriptions name', async () => {
+  it('reads the models unfiltered from Fulfillment and picks the named ones here', async () => {
     const service = seeded();
     const filters = modelFilters(service);
     renderAt('/subscriptions', service);
     await screen.findByTestId('subscriptions-table');
-    // engineering names granite-3-8b, data-science granite-3-8b and llama-3-70b, and research a
-    // model the backend joined to none.
-    await waitFor(() => expect(filters()).toContain('this.id in ["granite-3-8b", "llama-3-70b"]'));
-    expect(filters()).not.toContain(undefined);
+    // Fulfillment Models/List takes no CEL filter (useFulfillmentModelsByIds filters here
+    // instead), so every call the page makes comes with none, whatever the subscriptions name.
+    await waitFor(() => expect(filters().length).toBeGreaterThan(0));
+    expect(filters().every((f) => f === undefined)).toBe(true);
   });
 
-  it("lists only the subscription's own models on its edit page, and every model in the picker", async () => {
+  it("lists every model in the picker on the edit page, and the subscription's own in its table", async () => {
     const service = seeded();
     const filters = modelFilters(service);
     const user = userEvent.setup();
     renderAt('/subscriptions/edit/engineering', service);
     await screen.findByTestId('subscription-models-table');
-    expect(filters()).toEqual(['this.id in ["granite-3-8b"]']);
+    // One unfiltered read serves both the subscription's own models and the picker's every one.
+    await waitFor(() => expect(filters().length).toBeGreaterThan(0));
+    expect(filters().every((f) => f === undefined)).toBe(true);
     await user.click(screen.getByTestId('add-models-button'));
     expect(await screen.findByTestId('add-models-table')).toBeVisible();
-    expect(filters()).toContain(undefined);
+    expect(filters().every((f) => f === undefined)).toBe(true);
   });
 
   it("reads no models on a subscription's page: the backend joins the names it shows", async () => {
@@ -1306,11 +1304,14 @@ it('keeps the delete dialog busy until the reloaded version is in, and says when
   expect(within(modal).getByRole('button', { name: 'Delete' })).toBeEnabled();
 });
 
-it('asks before Cancel discards the subscription form’s input', async () => {
+it('asks before Cancel discards the subscription form’s input, the auto-selected organization among it', async () => {
   const user = userEvent.setup();
   renderAt('/subscriptions/create', seeded());
-  // Nothing typed yet: Cancel leaves at once.
-  await user.click(await screen.findByTestId('cancel-subscription-button'));
+  // The form picks an organization by itself, which counts as input the user would lose: Cancel
+  // asks even before anything is typed.
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Organization' })).toHaveValue('acme-robotics'));
+  await user.click(screen.getByTestId('cancel-subscription-button'));
+  await user.click(within(await screen.findByTestId('discard-changes-modal')).getByRole('button', { name: 'Discard' }));
   expect(await screen.findByTestId('subscriptions-table')).toBeVisible();
   await user.click(screen.getByRole('link', { name: 'Create subscription' }));
   await user.click(await screen.findByTestId('subscription-name-desc-name'));
@@ -1430,9 +1431,7 @@ it("caps a new subscription id at the backend maximum, leaving room for the back
   renderAt('/subscriptions/create', seeded());
   await user.click(await screen.findByTestId('subscription-name-desc-name'));
   await user.paste('a'.repeat(70));
-  expect(
-    screen.getByText('The AI grid backend may add a short suffix to the resource name to make it unique.'),
-  ).toBeVisible();
+  expect(screen.getByText('Fulfillment may adjust the resource name to make it unique.')).toBeVisible();
   await user.click(screen.getByTestId('subscription-name-desc-editResourceLink'));
   expect(screen.getByTestId('subscription-name-desc-resourceName')).toHaveValue('a'.repeat(49));
 });
@@ -1440,33 +1439,24 @@ it("caps a new subscription id at the backend maximum, leaving room for the back
 it('says nothing of a suffix when editing: an existing subscription keeps its id', async () => {
   renderAt('/subscriptions/edit/engineering', seeded());
   await screen.findByTestId('subscription-name-desc-name');
-  expect(screen.queryByText(/may add a short suffix/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/adjust the resource name/)).not.toBeInTheDocument();
 });
 
 describe('subscription creation model status', () => {
-  it("explains a model's state in the picker's tooltip, never the phase that disagrees with it", async () => {
+  it("explains a model's phase in the picker's tooltip, the word Fulfillment serves", async () => {
     const user = userEvent.setup();
     const service = seeded();
-    // The phase says site2 failed; the state, from the same clusters, says Ready.
-    const ready = fleetOf(service).find('granite-3-8b');
-    ready.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
-    ready.status!.message = 'Failed on site2; ready on site1';
-    ready.status!.state = ModelState.READY;
-    ready.status!.clusters.push(
-      create(ModelClusterStatusSchema, { cluster: 'site2', phase: ModelPhase.FAILED, state: ModelState.READY }),
-    );
-    const starting = fleetOf(service).find('llama-3-70b');
-    starting.status!.phase = ModelPhase.FAILED;
-    starting.status!.message = 'Failed on site2';
-    starting.status!.state = ModelState.STARTING;
-    starting.status!.clusters = [
-      create(ModelClusterStatusSchema, {
-        cluster: 'site2',
-        phase: ModelPhase.FAILED,
-        state: ModelState.STARTING,
-        deploymentMessage: 'Deployment does not have minimum availability.',
-      }),
-    ];
+    // Fulfillment serves a summary phase (ModelStatus.phase); the view words and explains the
+    // phase alone, whatever the per-cluster states beneath it say.
+    const partial = fleetOf(service).find('granite-3-8b');
+    partial.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
+    partial.status!.message = 'Failed on site2; ready on site1';
+    partial.status!.state = ModelState.READY;
+    const failed = fleetOf(service).find('llama-3-70b');
+    failed.status!.phase = ModelPhase.FAILED;
+    failed.status!.message = 'Failed on site2';
+    failed.status!.reason = 'ConfigNotFound';
+    failed.status!.state = ModelState.STARTING;
     renderAt('/subscriptions/create', service);
     await user.click(await screen.findByRole('button', { name: 'Add models' }));
     const picker = await screen.findByRole('dialog', { name: 'Add models' });
@@ -1476,29 +1466,21 @@ describe('subscription creation model status', () => {
           .getByRole('checkbox', { name: `Select ${title}` })
           .closest('tr')!,
       ).getByTestId('model-phase');
-    // Ready has nothing to add: no tooltip, so the label takes no focus.
-    expect(label('Granite 3.3 8B Instruct')).toHaveTextContent(/^Ready$/);
-    expect(label('Granite 3.3 8B Instruct').querySelector('.pf-v6-c-label')).not.toHaveAttribute('tabindex');
-    await user.hover(within(label('Llama 3.3 70B Instruct')).getByText('Starting'));
+    // Partially ready opens the model's status; Failed is a plain label that explains its phase.
+    expect(label('Granite 3.3 8B Instruct')).toHaveTextContent(/^Partially ready for Granite 3\.3 8B Instruct$/);
+    await user.hover(within(label('Llama 3.3 70B Instruct')).getByText('Failed'));
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      /^site2: Starting\. Deployment does not have minimum availability\.$/,
+      'A runtime template this model needs isn’t installed on the hub. Install the template on the hub, or deploy the model with another runtime.',
     );
   });
 
   it('suspends the picker for partial status without confirming selections and keeps the subscription draft', async () => {
     const user = userEvent.setup();
     const service = seeded();
+    // Partially available is Fulfillment's summary phase; its per-cluster detail is gone (the
+    // view derives a row per placement cluster, each Pending sync).
     const model = fleetOf(service).find('granite-3-8b');
-    model.status!.state = ModelState.PARTIALLY_READY;
-    model.status!.clusters.push(
-      create(ModelClusterStatusSchema, {
-        cluster: 'site2',
-        state: ModelState.STARTING,
-        message: 'Waiting for the model server.',
-        viewUrl: 'https://console.site2.example.com/model',
-        viewTarget: ModelViewTarget.OPENSHIFT_CONSOLE,
-      }),
-    );
+    model.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
     renderAt('/subscriptions/create', service);
     await user.type(await screen.findByRole('textbox', { name: 'Name' }), 'Status team');
     await pickOrganization(user, 'acme-robotics');
@@ -1518,17 +1500,12 @@ describe('subscription creation model status', () => {
         .getAllByRole('columnheader')
         .map((header) => header.textContent),
     ).toEqual(['Cluster', 'Site', 'Region', 'Status', 'View']);
-    const site2 = within(clusterTable).getByRole('cell', { name: 'site2' }).closest('tr')!;
+    const site1 = within(clusterTable).getByRole('cell', { name: 'site1' }).closest('tr')!;
     expect(
-      within(site2)
+      within(site1)
         .getAllByRole('cell')
         .map((cell) => cell.textContent),
-    ).toEqual(['site2', 'New York', 'us-east', 'Starting on site2', 'View']);
-    expect(within(status).getByRole('link', { name: 'View on site2 in the OpenShift console' })).toHaveAttribute(
-      'href',
-      'https://console.site2.example.com/model',
-    );
-    expect(within(status).queryByRole('button', { name: 'Starting on site2' })).not.toBeInTheDocument();
+    ).toEqual(['site1', 'San Francisco', 'us-west', 'Pending sync on site1', '—']);
     await user.keyboard('{Escape}');
     const returned = await screen.findByRole('dialog', { name: 'Add models' });
     expect(within(returned).getByRole('checkbox', { name: 'Select Granite 3.3 8B Instruct' })).toBeChecked();
@@ -1560,7 +1537,7 @@ describe('subscription creation model status', () => {
   it('keeps groups, token limits and pending model removals while inspecting status', async () => {
     const user = userEvent.setup();
     const service = seeded();
-    fleetOf(service).find('granite-3-8b').status!.state = ModelState.PARTIALLY_READY;
+    fleetOf(service).find('granite-3-8b').status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
     renderAt('/subscriptions/create', service);
     await fillNewSubscription(user);
     await pickOrganization(user, 'acme-robotics');
@@ -1589,20 +1566,18 @@ describe('subscription creation model status', () => {
     expect(screen.getByRole('grid', { name: 'subscription models' })).toHaveTextContent('1,000 / 1 hour');
   });
 
-  it('does not open status from a legacy phase or a partial model without cluster details', async () => {
+  it('does not open status for a model with no placement, which has no clusters to show', async () => {
     const user = userEvent.setup();
     const service = seeded();
-    const partial = fleetOf(service).find('granite-3-8b');
-    partial.status!.state = ModelState.PARTIALLY_READY;
-    partial.status!.clusters = [];
-    const legacy = fleetOf(service).find('llama-3-70b');
-    legacy.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
-    legacy.status!.state = ModelState.READY;
+    // Partially ready, but the spec placement names no cluster: the view derives no cluster row,
+    // so there is no dialog to open, in the picker or the form.
+    const unplaced = fleetOf(service).find('llama-3-70b');
+    unplaced.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
     renderAt('/subscriptions/create', service);
     await user.click(await screen.findByRole('button', { name: 'Add models' }));
     const picker = await screen.findByRole('dialog', { name: 'Add models' });
     expect(within(picker).queryByRole('button', { name: /^Partially ready/ })).not.toBeInTheDocument();
-    await user.click(within(picker).getByRole('checkbox', { name: 'Select Granite 3.3 8B Instruct' }));
+    await user.click(within(picker).getByRole('checkbox', { name: 'Select Llama 3.3 70B Instruct' }));
     await user.click(within(picker).getByRole('button', { name: 'Add' }));
     expect(
       within(screen.getByRole('grid', { name: 'subscription models' })).queryByRole('button', {
@@ -1617,7 +1592,7 @@ describe('subscription creation model status', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       const service = seeded();
       const model = fleetOf(service).find('granite-3-8b');
-      model.status!.state = ModelState.PARTIALLY_READY;
+      model.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
       renderAt('/subscriptions/create', service);
       await user.click(await screen.findByRole('button', { name: 'Add models' }));
       await user.click(
@@ -1625,11 +1600,11 @@ describe('subscription creation model status', () => {
           name: 'Partially ready for Granite 3.3 8B Instruct',
         }),
       );
-      model.status!.state = ModelState.READY;
+      model.status!.phase = ModelPhase.READY;
       await act(() => vi.advanceTimersByTimeAsync(30_000));
       expect(await screen.findByRole('dialog', { name: 'Add models' })).toBeVisible();
       expect(screen.queryByRole('dialog', { name: 'Granite 3.3 8B Instruct status' })).not.toBeInTheDocument();
-      model.status!.state = ModelState.PARTIALLY_READY;
+      model.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
       await act(() => vi.advanceTimersByTimeAsync(30_000));
       expect(await screen.findByRole('button', { name: 'Partially ready for Granite 3.3 8B Instruct' })).toBeVisible();
       expect(screen.queryByRole('dialog', { name: 'Granite 3.3 8B Instruct status' })).not.toBeInTheDocument();
@@ -1642,17 +1617,17 @@ describe('subscription creation model status', () => {
       vi.useRealTimers();
     }
   });
-  it('words each model in the picker by its state, as the Models list does, when its status opens nothing', async () => {
+  it('words each model in the picker by its phase, as the Models list does, when its status opens nothing', async () => {
     const user = userEvent.setup();
     const service = seeded();
-    // Partially ready with no cluster reports: the phase still says Ready.
-    const partial = fleetOf(service).find('granite-3-8b');
-    partial.status!.state = ModelState.PARTIALLY_READY;
-    partial.status!.clusters = [];
-    // Ready, from a backend whose legacy phase still says partially available.
-    const legacy = fleetOf(service).find('llama-3-70b');
-    legacy.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
-    legacy.status!.state = ModelState.READY;
+    // Partially ready on a model its placement names no cluster for: the word shows, the status
+    // opens nothing. Ready, from a backend whose state still says starting.
+    const partial = fleetOf(service).find('llama-3-70b');
+    partial.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
+    partial.status!.state = ModelState.STARTING;
+    const ready = fleetOf(service).find('granite-3-8b');
+    ready.status!.phase = ModelPhase.READY;
+    ready.status!.state = ModelState.PARTIALLY_READY;
     renderAt('/subscriptions/create', service);
     await user.click(await screen.findByRole('button', { name: 'Add models' }));
     const picker = await screen.findByRole('dialog', { name: 'Add models' });
@@ -1663,8 +1638,8 @@ describe('subscription creation model status', () => {
       const headers = within(row.closest('table')!).getAllByRole('columnheader');
       return within(row).getAllByRole('cell')[headers.findIndex((h) => h.textContent === 'Status')];
     };
-    expect(statusOf('Granite 3.3 8B Instruct')).toHaveTextContent(/^Partially ready$/);
-    expect(statusOf('Llama 3.3 70B Instruct')).toHaveTextContent(/^Ready$/);
+    expect(statusOf('Llama 3.3 70B Instruct')).toHaveTextContent(/^Partially ready$/);
+    expect(statusOf('Granite 3.3 8B Instruct')).toHaveTextContent(/^Ready$/);
     expect(within(picker).queryByRole('button', { name: /^(Partially ready|Ready)/ })).not.toBeInTheDocument();
   });
 
@@ -1674,13 +1649,13 @@ describe('subscription creation model status', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       const service = seeded();
       const model = fleetOf(service).find('granite-3-8b');
-      model.status!.state = ModelState.PARTIALLY_READY;
+      model.status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
       renderAt('/subscriptions/create', service);
       await fillNewSubscription(user);
       const selected = screen.getByRole('grid', { name: 'subscription models' });
       await user.click(within(selected).getByRole('button', { name: 'Partially ready for Granite 3.3 8B Instruct' }));
       expect(await screen.findByRole('dialog', { name: 'Granite 3.3 8B Instruct status' })).toBeVisible();
-      model.status!.state = ModelState.READY;
+      model.status!.phase = ModelPhase.READY;
       await act(() => vi.advanceTimersByTimeAsync(30_000));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(screen.getByRole('button', { name: 'Add models' })).toHaveFocus();
@@ -1689,13 +1664,15 @@ describe('subscription creation model status', () => {
     }
   });
 
-  it("follows a selected model's state as the models poll, keeping its token limits", async () => {
+  it("follows a selected model's phase as the models poll, keeping its token limits", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       const service = seeded();
       const model = fleetOf(service).find('granite-3-8b');
-      model.status!.state = ModelState.STARTING;
+      // A model Fulfillment hasn't placed anywhere yet reads Pending, which the Status column
+      // words Starting (stateFromPhase).
+      model.status!.phase = ModelPhase.PENDING;
       renderAt('/subscriptions/create', service);
       await fillNewSubscription(user);
       const selected = () => screen.getByRole('grid', { name: 'subscription models' });
@@ -1705,7 +1682,7 @@ describe('subscription creation model status', () => {
         return within(row).getAllByRole('cell')[headers.findIndex((h) => h.textContent === 'Status')];
       };
       expect(statusOf()).toHaveTextContent(/^Starting$/);
-      model.status!.state = ModelState.READY;
+      model.status!.phase = ModelPhase.READY;
       await act(() => vi.advanceTimersByTimeAsync(30_000));
       await waitFor(() => expect(statusOf()).toHaveTextContent(/^Ready$/));
       expect(selected()).toHaveTextContent('1,000 / 1 hour');
@@ -1718,7 +1695,7 @@ describe('subscription creation model status', () => {
   it('keeps model status noninteractive while editing an existing subscription', async () => {
     const user = userEvent.setup();
     const service = seeded();
-    fleetOf(service).find('granite-3-8b').status!.state = ModelState.PARTIALLY_READY;
+    fleetOf(service).find('granite-3-8b').status!.phase = ModelPhase.PARTIALLY_AVAILABLE;
     renderAt('/subscriptions/edit/engineering', service);
     await screen.findByRole('grid', { name: 'subscription models' });
     expect(screen.queryByRole('button', { name: /^Partially ready/ })).not.toBeInTheDocument();

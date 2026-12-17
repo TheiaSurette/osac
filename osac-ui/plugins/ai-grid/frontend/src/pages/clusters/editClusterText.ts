@@ -1,5 +1,5 @@
-// Every text of Edit, in one place so the wording can be reviewed together (frontend/AGENTS.md,
-// "Wording"): the action, the dialog, and what setting a role does to the cluster.
+// Every text of Edit, in one place so the wording can be reviewed together: the action, the
+// dialog, and what setting a role does to the cluster.
 //
 // Edit changes an AI grid cluster's location label, and its role only while it has none. What a
 // role installs is what the hub's GitOps delivers for it (ai-grid-cloud/ai-grid-cluster-gitops, one
