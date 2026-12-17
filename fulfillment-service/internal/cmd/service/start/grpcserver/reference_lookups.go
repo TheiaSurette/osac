@@ -356,5 +356,44 @@ func registerReferenceLookups(
 		references.NewScopedDAOLookupFunc(secretsDAO),
 	)
 
+	// WorkloadCluster registrations and their source Hubs are provider-owned in the shared tenant.
+	hubsDAO, err := dao.NewGenericDAO[*privatev1.Hub]().
+		SetLogger(logger).
+		SetTenancyLogic(tenancyLogic).
+		SetMetricsRegisterer(metricsRegisterer).
+		Build()
+	if err != nil {
+		return fmt.Errorf("failed to create Hub DAO for WorkloadCluster reference lookups: %w", err)
+	}
+	references.RegisterPlatformScopedDAOLookup(validator, "osac.private.v1.HubLocalReference", hubsDAO)
+
+	workloadClustersDAO, err := dao.NewGenericDAO[*privatev1.WorkloadCluster]().
+		SetLogger(logger).
+		SetTenancyLogic(tenancyLogic).
+		SetMetricsRegisterer(metricsRegisterer).
+		Build()
+	if err != nil {
+		return fmt.Errorf("failed to create WorkloadCluster DAO for reference lookups: %w", err)
+	}
+	references.RegisterPlatformScopedDAOLookup(
+		validator,
+		"osac.private.v1.WorkloadClusterLocalReference",
+		workloadClustersDAO,
+	)
+
+	// Notification subscription references on delivery objects.
+	notificationSubscriptionsDAO, err := dao.NewGenericDAO[*privatev1.NotificationSubscription]().
+		SetLogger(logger).
+		SetTenancyLogic(tenancyLogic).
+		SetMetricsRegisterer(metricsRegisterer).
+		Build()
+	if err != nil {
+		return fmt.Errorf("failed to create NotificationSubscription DAO for reference lookups: %w", err)
+	}
+	references.RegisterDAOLookup(validator,
+		"osac.private.v1.NotificationSubscriptionLocalReference", notificationSubscriptionsDAO)
+	references.RegisterDAOLookup(validator,
+		"osac.public.v1.NotificationSubscriptionLocalReference", notificationSubscriptionsDAO)
+
 	return nil
 }

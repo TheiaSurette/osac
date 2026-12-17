@@ -59,6 +59,7 @@ var kindsThatUseNothing = []string{
 	"ClusterVersion",
 	"ComputeInstanceCatalogItem",
 	"ComputeInstanceTemplate",
+	"Document",
 	"Event",
 	"ExternalIPAttachment",
 	"ExternalIPPool",
@@ -67,6 +68,8 @@ var kindsThatUseNothing = []string{
 	"IdentityProvider",
 	"NetworkClass",
 	"Notification",
+	"NotificationSubscription",
+	"NotificationSubscriptionDelivery",
 	"Project",
 	"ProjectMembership",
 	"QuotaDefaultLimit",
@@ -85,6 +88,7 @@ var kindsThatUseNothing = []string{
 	"Tenant",
 	"TenantBillingAssignment",
 	"User",
+	"WorkloadCluster",
 }
 
 // Kind is the quota price of one resource kind, from its annotations.

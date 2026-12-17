@@ -147,14 +147,17 @@ const ProviderAdminRoutes = () => {
                   <Route path={pluginSections.models} element={<FulfillmentModelsPage />} />
                   <Route path={pluginModelRoutes.deploy} element={<PluginNotFound />} />
                   <Route path={pluginModelRoutes.edit} element={<PluginNotFound />} />
-                  <Route
-                    path={pluginModelRoutes.view}
-                    element={
-                      <ByParams>
-                        <FulfillmentModelDetailsPage />
-                      </ByParams>
-                    }
-                  />
+                  {[pluginModelRoutes.view, pluginModelRoutes.viewDetails].map((path) => (
+                    <Route
+                      key={path}
+                      path={path}
+                      element={
+                        <ByParams>
+                          <FulfillmentModelDetailsPage />
+                        </ByParams>
+                      }
+                    />
+                  ))}
                 </>
               ) : (
                 <Route
@@ -166,14 +169,17 @@ const ProviderAdminRoutes = () => {
                 >
                   <Route path={pluginSections.models} element={<ModelsPage />} />
                   <Route path={pluginModelRoutes.deploy} element={<ModelWizard />} />
-                  <Route
-                    path={pluginModelRoutes.view}
-                    element={
-                      <ByParams>
-                        <ModelDetailsPage />
-                      </ByParams>
-                    }
-                  />
+                  {[pluginModelRoutes.view, pluginModelRoutes.viewDetails].map((path) => (
+                    <Route
+                      key={path}
+                      path={path}
+                      element={
+                        <ByParams>
+                          <ModelDetailsPage />
+                        </ByParams>
+                      }
+                    />
+                  ))}
                   <Route
                     path={pluginModelRoutes.edit}
                     element={
@@ -201,6 +207,10 @@ const ProviderAdminRoutes = () => {
                     <ViewSubscriptionPage />
                   </ByParams>
                 }
+              />
+              <Route
+                path={pluginModelRoutes.legacyEditView}
+                element={<PluginRedirect to={pluginModelPaths.modelEditPath('view')} />}
               />
               <Route
                 path={`${pluginSections.models}/*`}
