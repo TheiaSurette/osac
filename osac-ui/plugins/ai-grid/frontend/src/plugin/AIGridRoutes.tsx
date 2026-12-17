@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, type PropsWithChildren } from 'react';
+import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, type PropsWithChildren } from 'react';
 import { Alert, PageSection } from '@patternfly/react-core';
 import { TransportProvider } from '@connectrpc/connect-query';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
@@ -21,6 +21,7 @@ import FulfillmentTransportProvider from './FulfillmentTransportProvider';
 import { pluginModelPaths, pluginModelRoutes, pluginSectionPath, pluginSections } from './pluginPaths';
 import { PLUGIN_API_PREFIX, PLUGIN_PERSES_API, pluginConsoleService } from './pluginConsoleService';
 import { usePluginRouting } from './pluginRoutingContext';
+import UnconfirmedWrites from './UnconfirmedWrites';
 
 const OVERVIEW_PATH = pluginSectionPath('overview');
 const clusterPages = { listPath: pluginSectionPath('clusters'), title: 'Grid clusters', showSkeleton: true };
@@ -65,6 +66,7 @@ const MonitoringPage = lazy(() =>
   import('../pages/monitoring/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
 );
 const OverviewPage = lazy(() => import('./OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const ClusterOverviewPage = lazy(() => import('./OverviewPage').then((m) => ({ default: m.ClusterOverviewPage })));
 const ClustersPage = lazy(() => import('../pages/clusters/ClustersPage').then((m) => ({ default: m.ClustersPage })));
 const ClusterDetailsPage = lazy(() =>
   import('../pages/clusters/ClusterDetailsPage').then((m) => ({ default: m.ClusterDetailsPage })),
@@ -116,18 +118,23 @@ const ProviderAdminRoutes = () => {
 const RouteTransports = ({ children, routing }: PropsWithChildren<{ routing: ApiRouting }>) => {
   const { checkSession } = useConsoleSession();
   const { hasUnconfirmedWrite } = useBackgroundWrites();
+  const currentRouting = useRef(routing);
+  useLayoutEffect(() => {
+    currentRouting.current = routing;
+  }, [routing]);
+  const getRouting = useCallback(() => currentRouting.current, []);
   const transport = useMemo(
     () =>
       createConsoleTransport({
         checkSession,
         baseUrl: `${window.location.origin}${PLUGIN_API_PREFIX}`,
-        guards: [guardApiRouting(routing, 'provider', hasUnconfirmedWrite)],
+        guards: [(next) => (request) => guardApiRouting(getRouting(), 'provider', hasUnconfirmedWrite)(next)(request)],
       }),
-    [checkSession, routing, hasUnconfirmedWrite],
+    [checkSession, getRouting, hasUnconfirmedWrite],
   );
   return (
     <TransportProvider transport={transport}>
-      <FulfillmentTransportProvider checkSession={checkSession} routing={routing}>
+      <FulfillmentTransportProvider checkSession={checkSession} routing={routing} getRouting={getRouting}>
         {children}
       </FulfillmentTransportProvider>
     </TransportProvider>
@@ -155,10 +162,11 @@ const ConfiguredRoutes = () => {
   const fulfillmentModelsEnabled = routing.models === 'fulfillment';
 
   return (
-    <RouteTransports routing={routing} key={JSON.stringify(routing)}>
+    <RouteTransports routing={routing}>
       {routing.writesPaused.length > 0 && (
         <Alert isInline variant="warning" title={`Writes are paused for ${routing.writesPaused.join(', ')}`} />
       )}
+      <UnconfirmedWrites routing={routing} />
       {routing.models !== routing.subscriptions && pathname.startsWith(pluginSectionPath('subscriptions')) && (
         <Alert isInline variant="warning" title="Subscription writes are paused">
           Model and subscription APIs must use the same service to save subscriptions.
@@ -171,7 +179,10 @@ const ConfiguredRoutes = () => {
             <Suspense fallback={<PageLoading label="Loading page" />}>
               <Routes>
                 <Route index element={<PluginRedirect to={OVERVIEW_PATH} />} />
-                <Route path={pluginSections.overview} element={<OverviewPage />} />
+                <Route
+                  path={pluginSections.overview}
+                  element={fulfillmentModelsEnabled ? <ClusterOverviewPage /> : <OverviewPage />}
+                />
                 <Route
                   path={pluginSections.monitoring}
                   element={

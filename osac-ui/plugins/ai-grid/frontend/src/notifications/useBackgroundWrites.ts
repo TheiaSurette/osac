@@ -1,7 +1,15 @@
 // The background writes' context and hook, in their own module so BackgroundWritesProvider.tsx
 // exports only the provider.
 import { createContext, useContext } from 'react';
-import type { WriteSubject, WriteTarget } from './writeText';
+import type { WriteOrigin, WriteSubject, WriteTarget } from './writeText';
+
+export type UnconfirmedWrite = Pick<WriteTarget, 'subject' | 'op' | 'id' | 'name' | 'version'> & {
+  key: string;
+  origin: WriteOrigin;
+  since: number;
+};
+
+export type VerifiedOutcome = 'applied' | 'not-applied';
 
 /**
  * How a write ended for the form: `done` when the backend answered within the form's short wait
@@ -46,6 +54,9 @@ export type BackgroundWritesValue = {
   /** A refused create's draft, by the id in the toast's link (`?draft=`). */
   draftOf: (id: string) => WriteDraft | undefined;
   hasUnconfirmedWrite: (subject: WriteSubject) => boolean;
+  unconfirmedWrites: UnconfirmedWrite[];
+  recheckUnconfirmedWrite: (key: string) => void;
+  recordVerifiedOutcome: (key: string, outcome: VerifiedOutcome) => boolean;
 };
 
 export const BackgroundWritesContext = createContext<BackgroundWritesValue>({
@@ -57,6 +68,9 @@ export const BackgroundWritesContext = createContext<BackgroundWritesValue>({
   followWrite: () => undefined,
   draftOf: () => undefined,
   hasUnconfirmedWrite: () => false,
+  unconfirmedWrites: [],
+  recheckUnconfirmedWrite: () => undefined,
+  recordVerifiedOutcome: () => false,
 });
 
 export const useBackgroundWrites = () => useContext(BackgroundWritesContext);

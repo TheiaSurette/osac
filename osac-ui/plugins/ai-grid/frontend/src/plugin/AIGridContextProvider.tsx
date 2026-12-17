@@ -31,8 +31,11 @@ const PluginWrites = ({ children, inAIGrid }: React.PropsWithChildren<{ inAIGrid
       canReplayCreate: (subject: WriteSubject) => {
         const group = groupForWrite[subject];
         const policy = currentRouting.current;
-        return policy?.[group] === 'provider' && !writesArePaused(policy, group);
+        if (!policy) return undefined;
+        return policy[group] === 'provider' && !writesArePaused(policy, group);
       },
+      canRecordVerifiedOutcome: (subject: WriteSubject) =>
+        currentRouting.current?.writesPaused.includes(groupForWrite[subject]) ?? false,
     }),
     [],
   );
