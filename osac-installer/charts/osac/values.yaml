@@ -81,6 +81,17 @@ global:
   # has no default. The installer's NetworkClass step creates the NetworkClass
   # from these values; none of them can change after installation.
   networking:
+    # Kubernetes-only installation settings: an empty fabricManager with
+    # k8sManager: k8s_only. Not available yet - standalone manager resolution
+    # (OSAC-7848) and standalone provisioning (OSAC-7849) are pending, so the
+    # chart rejects this section. A Kubernetes-only ExternalIP is a MetalLB
+    # Service, so the exposed surface is protocol and port pairs, not an
+    # address mapping; a Netris ExternalIP forwards every port its
+    # SecurityGroups allow.
+    # kubernetesOnly:
+    #   externalIPProtocolPorts:
+    #     - protocol: TCP
+    #       port: 22
     # Run networking jobs through the network managers. false: VirtualNetworks,
     # Subnets, SecurityGroups, ExternalIPPools and FabricDomains become READY
     # without provider work (reason ProvisioningDisabled); ExternalIPs,
@@ -203,6 +214,10 @@ operator:
   # Provider-to-endpoint map consumed by the Volume controller. Node-local
   # providers such as LVMS use "none" because they do not dial a vendor gRPC endpoint.
   vendorControllers: {}
+  # Launch one AAP job per Ready ClusterOrder that installs the OSAC CSI driver
+  # for that cluster.
+  csiInstall:
+    enabled: false
   configSecret:
     name: "osac-config"
     optional: true
@@ -224,6 +239,41 @@ service:
   externalHostname: ""
   # [REQUIRED] Hostname for the internal API Route (e.g. fulfillment-internal-api-osac.apps.mycluster.example.com)
   internalHostname: ""
+  # Ingress driver for the public/internal APIs. envoy (default) deploys the
+  # bundled fulfillment-ingress-proxy; gatewayapi uses the OpenShift
+  # CIO-managed Gateway API and skips the bundled Envoy. gatewayapi requires
+  # the cluster-scoped GatewayClass prerequisite (osac-infra gatewayapi.enabled)
+  # and OpenShift 4.22+ (BackendTLSPolicy/v1 GA). In gatewayapi mode every cross-origin browser caller
+  # (the UI origin) MUST be listed in httpCorsAllowedOrigins below -- the
+  # gateway has no CORS filter, so app-side CORS is the only enforcement.
+  ingress:
+    driver: envoy
+    gatewayapi:
+      # Namespace of the CIO-managed Gateway (where istiod/Envoy run).
+      gatewayNamespace: openshift-ingress
+      # GatewayClass installed as a cluster prerequisite by osac-infra.
+      gatewayClassName: openshift-default
+      # Empty defaults to osac-gateway-<release-namespace> in the service chart
+      # (gateway-namespace objects must not collide between releases).
+      gatewayName: ""
+      # In-cluster reachable address of the gateway (a Pod IP; an
+      # EndpointSlice address may NOT be another Service's ClusterIP —
+      # the API server rejects it for non-privileged identities). Leave
+      # empty: the installer's scripts/gateway-bridge.sh resolves
+      # the ready gateway Pod IPs and maintains the bridge EndpointSlices.
+      gatewayAddress: ""
+      # Request timeouts. gRPC stream routes MUST stay 0s (uncapped).
+      grpcRequestTimeout: "0s"
+      restRequestTimeout: "300s"
+      jwksRequestTimeout: "10s"
+      # ConfigMap (keyed ca.crt) for BackendTLSPolicy upstream validation.
+      # Empty defaults to osac-backend-ca-<release-namespace> in the service
+      # chart (the Bundle is cluster-scoped; the name must be unique per
+      # release).
+      backendCaConfigMap: ""
+      # trust-manager Bundle source: the ClusterIssuer CA Secret. Defaults to
+      # service.certs.issuerRef.name when empty.
+      backendCaSecret: ""
   mcp:
     enabled: false
     externalHostname: ""
@@ -342,10 +392,21 @@ aap:
       redisMode: standalone
       routeTlsTerminationMechanism: Edge
       imagePullPolicy: IfNotPresent
+      # Operand image overrides; empty uses the AAP operator bundle defaults.
+      postgresImage: ""
+      postgresImageVersion: ""
+      redisImage: ""
+      redisImageVersion: ""
   bootstrap:
     enabled: true
     image: ghcr.io/osac-project/osac-aap:latest  # PLACEHOLDER -- overwritten at release time by osac-build-and-publish.yaml
     backoffLimit: 15
+    # The bootstrap job is a post-upgrade hook, so it runs on every upgrade.
+    # Skip it when the inputs the last successful run applied are unchanged
+    # (archive projects only: a git ref cannot be fingerprinted in the cluster).
+    # Replacing the subscription manifest Secret also invalidates the skip state.
+    # Delete the <fullname>-bootstrap-state ConfigMap to force a run.
+    skipWhenUnchanged: true
     readinessConsecutiveSuccesses: 3
     gateway:
       hostname: ""
@@ -359,6 +420,7 @@ aap:
     eeImage: ""
     projectGitUri: ""
     projectGitBranch: ""
+    projectArchiveUri: ""
     # Override with the internal API Route when AAP runs on a separate cluster.
     fulfillmentInternalApiUrl: "https://fulfillment-internal-api:8001"
     remoteClusterKubeconfigSecretName: ""
@@ -367,6 +429,8 @@ aap:
     clusterFulfillment:
       enabled: false
       config:
+        # CaaS public names use the HostedCluster certificate base domain.
+        # The installer blocks changes to these DNS settings while Clusters exist.
         DNS_CLASS: "dns.route53.dns"
         DNS_ZONE: ""
         EXTERNAL_ACCESS_BASE_DOMAIN: ""
@@ -393,6 +457,7 @@ aap:
       enabled: false
       config:
         STORAGE_SNAPSHOTS_ENABLED: ""
+        OSAC_STORAGE_BLOCK_FSTYPE: "ext4"
     publishTemplates:
       enabled: true
       config:
@@ -511,6 +576,19 @@ bmf:
     insecureSkipVerify: false
     hostClass: "bcm"
     bmhNamespace: ""
+  nico:
+    enabled: false
+    url: ""
+    org: ""
+    # Optional NICo site UUID. Set it to restrict this installation to one site.
+    siteId: ""
+    hostClass: "nico"
+    credentials:
+      tokenUrl: ""
+      clientId: ""
+      clientSecret: ""
+    # Required labels identifying the Machines this installation may claim.
+    machinePoolSelector: {}
   secretAPI:
     url: "https://fulfillment-internal-api:8001"
     # Keep aligned with service.auth.issuerUrl; tpl resolves the cluster domain at render time.
@@ -563,8 +641,7 @@ clusterVersions:
   enabled: false
   versions: []
   # Default versions require a diskImage; non-default versions may omit it.
-  # DiskImages are shared Linux registry images, created before the version.
-  # Existing named records are retained without updates.
+  # Use a RHCOS boot disk compatible with the OpenShift release.
   # Example (development/CI image; use your own artifact in production):
   # enabled: true
   # versions:
@@ -575,7 +652,9 @@ clusterVersions:
   #   default: true
   #   diskImage:
   #     name: rhcos-4-22
-  #     sourceRef: oci://quay.io/osac-project/rhcos:4.22.0
+  #     sourceType: SOURCE_TYPE_HTTP_URL
+  #     sourceRef: https://quay.io/v2/osac-project/rhcos/blobs/sha256:40897bbf43c79cabaf2b44c6b4f8aa5042aa7ded13c1972abe107ffc57dcff73
+  #     sha256Digest: 40897bbf43c79cabaf2b44c6b4f8aa5042aa7ded13c1972abe107ffc57dcff73
   #     architecture: [ARCHITECTURE_AMD64]
 
 lvms:

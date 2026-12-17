@@ -89,6 +89,18 @@ The `osac` chart creates its database configuration Secrets and Certificate
 resources in this phase; cert-manager populates their client-certificate
 Secrets.
 
+The chart's APIs are served by one of two ingress drivers — the bundled
+Envoy proxy (default) or, on OpenShift, the cluster's own CIO-managed
+Gateway API. Selecting `gatewayapi` for the Phase 2 release also
+requires the cluster-scoped GatewayClass in the Phase 1b step — set
+`gatewayapi: {enabled: true}` in `my-infra-values.yaml`, or pass
+`--set gatewayapi.enabled=true` on the Phase 1b `helm install`
+command (the installer path spells it
+`INFRA_HELM_ARGS='--set gatewayapi.enabled=true'`). Nothing else in
+the phased flow changes. See the
+[ingress drivers guide](ingress-drivers.md) for the driver comparison,
+prerequisites, and the installer bridge the `gatewayapi` driver uses.
+
 ### Post-Install Hooks
 
 After phase 2, Helm runs post-install (and post-upgrade) hooks that
@@ -124,11 +136,13 @@ aap:
 
 ### Seeding ClusterVersions
 
-Enable `clusterVersions.enabled` to seed versions after installation. A version
-marked `default: true` must include a `diskImage`; Helm rejects missing or empty
-image configuration before creating resources. The release `image` and the
-DiskImage `sourceRef` serve different purposes: the former is the OpenShift
-release pullspec, while the latter is the bootable registry disk artifact.
+Set `clusterVersions.enabled: true` to add cluster versions during installation.
+Set `image` to the OpenShift release image and `diskImage` to a compatible Red
+Hat Enterprise Linux CoreOS (RHCOS) boot disk for the workers. A version marked
+`default: true` requires a `diskImage`.
+
+Use `SOURCE_TYPE_REGISTRY` with an `oci://` reference, or `SOURCE_TYPE_HTTP_URL`
+with a direct HTTP(S) download URL and the disk image's `sha256Digest`.
 
 ```yaml
 clusterVersions:
@@ -139,17 +153,15 @@ clusterVersions:
     default: true
     diskImage:
       name: rhcos-4-22
+      sourceType: SOURCE_TYPE_REGISTRY
       sourceRef: oci://quay.io/osac-project/rhcos:4.22.0
       architecture: [ARCHITECTURE_AMD64]
 ```
 
-This personal RHCOS artifact is a development and evaluation example, not a
-production default. Production operators should supply their own compatible
-artifact.
-`architecture` defaults to `[ARCHITECTURE_AMD64]` when omitted; ARM64 and S390X
-are also supported metadata values. The hook creates a shared Linux registry
-DiskImage first, then references it by name with `tenant: shared` in the version.
-Non-default versions may omit `diskImage`.
+The example uses a development image. For production, supply your own
+compatible RHCOS image. `architecture` defaults to `[ARCHITECTURE_AMD64]`;
+`ARCHITECTURE_ARM64` and `ARCHITECTURE_S390X` are also accepted. Versions other
+than the default may omit `diskImage`.
 
 On retry, HTTP 409 retains existing named records without updating their image
 or default selection. Choose a new DiskImage name when changing immutable image
@@ -747,6 +759,75 @@ resource. Helm 3 does not support `--force-conflicts`.
 `my-values.yaml` contains per-service configuration, its full parameter
 reference, and verification steps; see the
 [customer install guide](https://github.com/osac-project/osac/blob/main/docs/guides/installation/customer-install-guide.md).
+
+## Gateway API ingress (experimental)
+
+The default ingress driver is the bundled Envoy proxy. As an alternative,
+`INGRESS_DRIVER=gatewayapi` serves the same traffic through the OpenShift
+Gateway API: the CIO-managed Istio gateway (Sail, no OLM operator) owns
+`openshift-ingress`, and an installer-managed bridge hooks the OSAC Services
+to the Gateway's Service. OpenShift only — on Kind/dev the Envoy Gateway
+above stays.
+
+Prerequisites beyond the usual `oc`, Helm and git:
+
+* **OpenShift 4.22 or later** — the driver renders `BackendTLSPolicy/v1`,
+  which the cluster's Gateway API bundle provides from 4.22.
+* **GNU Make 4.4 or later** — the install-time values gate passes exported
+  variables to `$(shell)` calls, which older makes (RHEL 9 ships 4.3) do
+  not support. The gate stops with an explicit error naming the version.
+* **`uv`** — the gate's values checker (`scripts/check-gateway-address.py`)
+  runs under `uv`, fetching PyYAML from PyPI on first run. Air-gapped hosts
+  need the dependency pre-seeded.
+
+Installation is two steps, one per release:
+
+```bash
+# Phase 1b: enable the Gateway API machinery in osac-infra
+make install-infra PLATFORM=openshift PROFILE=<profile> NS=<ns> \
+  INFRA_VALUES=my-infra-values.yaml \
+  INFRA_HELM_ARGS='--set gatewayapi.enabled=true'
+
+# Phase 2: select the driver
+make install-osac PLATFORM=openshift PROFILE=<profile> NS=<ns> \
+  INFRA_VALUES=my-infra-values.yaml \
+  INSTANCE_VALUES=my-values.yaml INGRESS_DRIVER=gatewayapi
+```
+
+(`<profile>` and `<ns>` are the same values every install target needs;
+see the Makefile's input validation for the accepted spellings. Pass
+`INFRA_VALUES` in Phase 2 as well: the installer's PostgreSQL
+prerequisite check reads it, so it must see the same infra values file
+Phase 1 installed with.)
+
+(Make selects profile values files by default, so pass
+`INFRA_VALUES`/`INSTANCE_VALUES` explicitly when your prepared
+`my-infra-values.yaml`/`my-values.yaml` carries settings such as
+`gatewayapi.enabled: true` — the `--set` form alone is what the preflight
+error suggests when the GatewayClass is missing.)
+
+With an **external Keycloak**, note that the `install-osac` recipe on
+OpenShift always passes `--set ui.auth.oidcIssuerURL` with the bundled
+Keycloak's route URL, and the `--set` wins over `my-values.yaml`. The make
+path therefore suits bundled-Keycloak installs; for an external Keycloak,
+follow the [external services
+guide](external-services-support-guide.md) — its install flow keeps the
+UI's issuer aligned with `service.auth.issuerUrl`.
+
+The Gateway identity comes from installer variables, not the values file:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INGRESS_DRIVER` | `envoy` | `gatewayapi` selects this driver. |
+| `GATEWAY_NAME` | `osac-gateway-$(NS)` | Gateway name; namespaces longer than 32 characters need an explicit shorter name (the CIO appends the GatewayClass to the Service name, 63-char cap). |
+| `GATEWAY_NAMESPACE` | `openshift-ingress` | Where the CIO runs gateways. |
+| `GATEWAY_CLASS_NAME` | `openshift-default` | The CIO-managed GatewayClass. |
+
+Keep `service.ingress.gatewayapi.gatewayAddress` **empty** in this mode:
+the installer's bridge owns the wiring, and a chart-managed static address
+conflicts with it. The values gate checks every values file and overlay
+before install and fails with the offending file named; the same gate is
+skipped on uninstall so a stale setting cannot block teardown.
 
 ## Phase-1 Parameters
 
