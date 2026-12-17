@@ -1,12 +1,15 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type InitialEntry, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { focusManager } from '@tanstack/react-query';
 
-import { notificationsKey, watchesKey } from '../notifications/storageKeys';
+import { deferred } from '../__tests__/render';
+import { useConsoleSession } from '../context/useConsoleSession';
 import { useBackgroundWrites } from '../notifications/useBackgroundWrites';
 import { useNotifications } from '../notifications/useNotifications';
+import { notificationsKey, watchesKey } from '../notifications/storageKeys';
+import { READBACK_POLL_MS } from '../notifications/writeWatches';
 import AIGridContextProvider from './AIGridContextProvider';
 import AIGridRoutes from './AIGridRoutes';
 
@@ -26,12 +29,13 @@ const setup = (
   reply: (path: string, init?: RequestInit, search?: URLSearchParams) => Response | Promise<Response>,
   children?: React.ReactNode,
   observeConfig = false,
+  replyUser = () => Response.json({ data: { username: 'tester', groups: [], isProviderAdmin } }),
 ) => {
   const requests: string[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const { pathname: requestPath, searchParams } = new URL(url, window.location.origin);
     if (requestPath === userPath) {
-      return Response.json({ data: { username: 'tester', groups: [], isProviderAdmin } });
+      return replyUser();
     }
     if (requestPath === configPath && !observeConfig) return Response.json({ data: { fakeBackend: true, apiRouting } });
     requests.push(requestPath);
@@ -79,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
+  vi.useRealTimers();
   focusManager.setFocused(undefined);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -405,6 +410,162 @@ it('keeps writes blocked after an operator cannot verify a pending outcome at it
   expect(requests).not.toContain(`${modelsRpc}/Get`);
 });
 
+const RefreshSession = () => {
+  const { checkSession } = useConsoleSession();
+  return <button onClick={() => checkSession?.()}>Check session</button>;
+};
+
+it('retains an unresolved provider update through a session failure and records verified non-application while paused', async () => {
+  const user = userEvent.setup();
+  const provider = `${consolePrefix}/ai_grid.v1.Models`;
+  const writeKey = watchesKey('tester');
+  let sessionError = false;
+  let paused = false;
+  const version = 17;
+  const model = { id: 'widget', metadata: { version } };
+  const writes: string[] = [];
+  window.sessionStorage.setItem(
+    writeKey,
+    JSON.stringify([
+      {
+        key: 'stalled-update',
+        subject: 'model',
+        op: 'update',
+        id: 'widget',
+        name: 'widget',
+        stage: 'readback',
+        since: 0,
+        version,
+        expected: { description: 'Updated description' },
+      },
+    ]),
+  );
+  setup(
+    modelsUrl,
+    true,
+    async (path, init) => {
+      if (path === configPath) {
+        return Response.json({ data: { apiRouting: JSON.stringify({ writesPaused: paused ? ['models'] : [] }) } });
+      }
+      if (path === `${provider}/List`) return Response.json({ items: [model] });
+      if (path === `${provider}/Get`) return Response.json({ object: model });
+      if (path === `${provider}/Delete`) {
+        writes.push(await new Response(init?.body).text());
+        return Response.json({});
+      }
+      if (path === clustersList || path === `${consolePrefix}/ai_grid.v1.Subscriptions/List`) {
+        return Response.json({ items: [] });
+      }
+      return unexpectedRequest(path);
+    },
+    <RefreshSession />,
+    true,
+    () =>
+      sessionError
+        ? Response.json({ error: { message: 'User check unavailable' } }, { status: 503 })
+        : Response.json({ data: { username: 'tester', groups: [], isProviderAdmin: true } }),
+  );
+  const hold = 'Unconfirmed model operation for widget';
+  expect(await screen.findByText(hold)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Record verified outcome' })).toBeNull();
+
+  sessionError = true;
+  await user.click(screen.getByRole('button', { name: 'Check session' }));
+  expect(await screen.findByRole('heading', { name: 'Unable to check AI grid access' })).toBeVisible();
+  expect(screen.queryByText(hold)).toBeNull();
+  expect(window.sessionStorage.getItem(writeKey)).toContain('"unconfirmed":true');
+
+  sessionError = false;
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText(hold)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Recheck at provider' }));
+  expect(
+    await screen.findByText('The provider read did not confirm the outcome. The write hold is still in effect.'),
+  ).toBeVisible();
+
+  paused = true;
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await user.click(await screen.findByRole('button', { name: 'Record verified outcome' }));
+  const verification = screen.getByRole('dialog', { name: 'Record verified outcome' });
+  expect(within(verification).getByText(/using version 17/)).toBeVisible();
+  await user.click(within(verification).getByRole('button', { name: 'Verified not applied' }));
+  expect(await screen.findByText('Recorded outcome for model widget')).toBeVisible();
+  expect(screen.queryByText(hold)).toBeNull();
+  expect(window.sessionStorage.getItem(writeKey)).toBeNull();
+  expect(writes).toEqual([]);
+  expect(screen.getByText('Writes are paused for models')).toBeVisible();
+
+  paused = false;
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await waitFor(() => expect(screen.queryByText('Writes are paused for models')).toBeNull());
+  await user.click(await screen.findByRole('link', { name: 'widget' }));
+  await user.click(await screen.findByRole('button', { name: 'Actions for widget' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  const deletion = await screen.findByRole('dialog', { name: 'Delete model?' });
+  await user.type(within(deletion).getByLabelText('Type widget to confirm deletion:'), 'widget');
+  await user.click(within(deletion).getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByText('Model widget deleted from Git')).toBeVisible();
+  expect(writes).toEqual([JSON.stringify({ id: 'widget', resourceVersion: version })]);
+});
+
+it('waits for routing on reload before recovering a tokenized subscription under its provider-assigned ID', async () => {
+  vi.useFakeTimers();
+  const config = deferred<Response>();
+  const provider = `${consolePrefix}/ai_grid.v1.Subscriptions`;
+  const replay = { object: { id: 'team-a' }, requestToken: 'same-request' };
+  const sent: string[] = [];
+  window.sessionStorage.setItem(
+    watchesKey('tester'),
+    JSON.stringify([
+      {
+        key: 'subscription-create',
+        subject: 'subscription',
+        op: 'create',
+        id: 'team-a',
+        name: 'Team A',
+        stage: 'sent',
+        since: Date.now(),
+        expected: { displayName: 'Team A' },
+        resend: JSON.stringify(replay),
+      },
+    ]),
+  );
+  const requests = setup(
+    '/extensions/ai-grid/clusters',
+    true,
+    async (path, request, search) => {
+      if (path === configPath) return config.promise;
+      if (path === clustersList) return Response.json({ items: [] });
+      if (path === `${provider}/Get`) {
+        const { id } = JSON.parse(search?.get('message') ?? (await new Response(request?.body).text())) as {
+          id: string;
+        };
+        const name = id === 'team-a' ? 'Existing subscription' : 'Team A';
+        return Response.json({ object: { id, metadata: { annotations: { 'openshift.io/display-name': name } } } });
+      }
+      if (path === `${provider}/Create`) {
+        sent.push(await new Response(request?.body).text());
+        return Response.json({ object: { id: 'team-a-2' } });
+      }
+      return unexpectedRequest(path);
+    },
+    undefined,
+    true,
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(READBACK_POLL_MS + 1));
+  expect(requests).toEqual([configPath]);
+  expect(window.sessionStorage.getItem(watchesKey('tester'))).not.toContain('"unconfirmed":true');
+  await act(async () => {
+    config.resolve(Response.json({ data: {} }));
+    await vi.advanceTimersByTimeAsync(READBACK_POLL_MS);
+  });
+  expect(sent.map((body) => JSON.parse(body))).toEqual([replay]);
+  expect(window.sessionStorage.getItem(watchesKey('tester'))).toContain('"id":"team-a-2"');
+  expect(await vi.waitFor(() => screen.getByText('Subscription Team A saved to Git'))).toBeVisible();
+});
+
 it('shows Fulfillment permission denial without falling back to AI Grid Models', async () => {
   apiRouting = fulfillmentRouting;
   const requests = setup(modelsUrl, true, (path) => {
@@ -460,21 +621,39 @@ const modelReply = (id: string) => (path: string) => {
   return unexpectedRequest(path);
 };
 
-it.each(['deploy', 'view', 'edit'])('loads a direct link to view model %s', async (id) => {
-  const path = `${modelsUrl}/view/${id}`;
+it.each([
+  ['deploy', 'view/deploy'],
+  ['view', 'view/view'],
+  ['edit', 'view/edit/details'],
+  ['Edit', 'view/Edit/details'],
+])('loads a direct link to view model %s', async (id, route) => {
+  const path = `${modelsUrl}/${route}`;
   setup(path, true, modelReply(id));
 
   expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
   expect(screen.getByLabelText('Current path').textContent).toBe(path);
 });
 
-it.each(['deploy', 'view', 'edit'])('loads a direct link to edit model %s', async (id) => {
+it.each([
+  ['deploy', 'view/deploy'],
+  ['view', 'view/view'],
+  ['edit', 'view/edit/details'],
+  ['Edit', 'view/Edit/details'],
+])('loads a direct link to edit model %s', async (id, details) => {
   const path = `${modelsUrl}/edit/${id}`;
   setup(path, true, modelReply(id));
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Edit model' })).toBeVisible();
-  expect(screen.getByRole('link', { name: id })).toHaveAttribute('href', `${modelsUrl}/view/${id}`);
+  expect(screen.getByRole('link', { name: id })).toHaveAttribute('href', `${modelsUrl}/${details}`);
   expect(screen.getByLabelText('Current path').textContent).toBe(path);
+});
+
+it('opens the edit wizard for model view from its legacy edit bookmark', async () => {
+  setup(`${modelsUrl}/view/edit?from=bookmark#edit`, true, modelReply('view'));
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Edit model' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'view' })).toHaveAttribute('href', `${modelsUrl}/view/view`);
+  expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/edit/view?from=bookmark#edit`);
 });
 
 it('opens the creation wizard at the canonical deploy path', async () => {
@@ -484,9 +663,23 @@ it('opens the creation wizard at the canonical deploy path', async () => {
   expect(screen.getByLabelText('Current path').textContent).toBe(`${modelsUrl}/deploy`);
 });
 
+it('keeps a draft in the model wizard when a routing refresh pauses cluster writes', async () => {
+  const user = userEvent.setup();
+  setup(`${modelsUrl}/deploy`, true, modelReply('deploy'));
+
+  const uri = await screen.findByRole('textbox', { name: 'Model URI' });
+  await user.type(uri, 'hf://example/model');
+  apiRouting = '{"writesPaused":["clusters"]}';
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  expect(await screen.findByText('Writes are paused for clusters')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: 'Model URI' })).toHaveValue('hf://example/model');
+});
+
 it.each([
   ['/extensions/ai-grid', '/extensions/ai-grid/overview'],
   [`${modelsUrl}/granite`, `${modelsUrl}/view/granite`],
+  [`${modelsUrl}/edit`, `${modelsUrl}/view/edit/details`],
   [`${modelsUrl}/granite/edit`, `${modelsUrl}/edit/granite`],
   [`${modelsUrl}/deploy/edit`, `${modelsUrl}/edit/deploy`],
 ])('replaces the bookmark %s and preserves its URL suffix', async (legacy, canonical) => {
@@ -583,10 +776,15 @@ it('links a write notification for the model named deploy to its details', async
 });
 
 it.each([
-  ['/models/deploy', 'View model', 'deploy'],
-  ['/extensions/ai-grid/models/widget', 'View model', 'widget'],
-  ['/extensions/ai-grid/models/view/widget', 'Open model', 'widget'],
-])('opens the stored history action %s after reload', async (to, title, id) => {
+  ['/models/deploy', 'View model', 'deploy', 'view/deploy', 'deploy'],
+  [`${modelsUrl}/widget`, 'View model', 'widget', 'view/widget', 'widget'],
+  [`${modelsUrl}/view/widget`, 'Open model', 'widget', 'view/widget', 'widget'],
+  [`${modelsUrl}/view/edit`, 'View model', 'edit', 'view/edit/details', 'edit'],
+  ['/models/edit', 'View model', 'edit', 'view/edit/details', 'edit'],
+  ['/models/view/edit', 'Edit model', 'view', 'edit/view', 'Edit model'],
+  [`${modelsUrl}/view/edit`, 'Edit model', 'view', 'edit/view', 'Edit model'],
+  [`${modelsUrl}/view/edit/details`, 'View model', 'edit', 'view/edit/details', 'edit'],
+])('opens the stored history action %s (%s) after reload', async (to, title, id, route, heading) => {
   sessionStorage.setItem(
     notificationsKey('tester'),
     JSON.stringify([
@@ -605,9 +803,9 @@ it.each([
   const history = await screen.findByRole('dialog', { name: 'AI grid notifications' });
   await userEvent.click(within(history).getByRole('button', { name: title }));
 
-  expect(await screen.findByRole('heading', { level: 1, name: id })).toBeVisible();
+  expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeVisible();
   expect(screen.getByLabelText('Current path').textContent).toBe(
-    `${modelsUrl}/view/${id}?tab=deployment&model-api=provider#details`,
+    `${modelsUrl}/${route}?tab=deployment&model-api=provider#details`,
   );
 });
 

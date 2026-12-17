@@ -80,7 +80,7 @@ type Service struct {
 	cache   *TokenCache
 	client  *http.Client
 	log     *slog.Logger
-	flowsMu sync.Mutex
+	stateMu sync.Mutex // Serializes challenge creation with callback token publication.
 	flows   map[string]pendingFlow
 	now     func() time.Time
 }
@@ -182,7 +182,7 @@ func requireHTTPSURL(name, raw string) error {
 
 func (s *Service) Enabled() bool { return s != nil && s.cfg.Enabled() }
 
-// Caller identifies an authenticated OSAC user under the configured issuer.
+// Caller identifies an authenticated OSAC account under the configured issuer.
 type Caller struct {
 	Subject  string
 	Username string
@@ -192,7 +192,7 @@ func (c Caller) valid() bool {
 	return c.Subject != "" && c.Username != "" && strings.TrimSpace(c.Username) == c.Username
 }
 
-// HubToken returns a cached hub token for the OSAC subject, if any.
+// HubToken returns a cached hub token for the OSAC account, if any.
 func (s *Service) HubToken(caller Caller) (string, bool) {
 	if s == nil {
 		return "", false
@@ -234,38 +234,44 @@ func (s *Service) HandleStatus(w http.ResponseWriter, r *http.Request, caller Ca
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
-	if token, ok := s.cache.Get(caller); ok {
-		// Perses can relay 401 from a datasource while the hub token remains valid.
-		hubUser, err := s.hubUsername(r.Context(), token)
-		switch {
-		case errors.Is(err, errHubTokenRejected):
-			s.cache.Invalidate(caller, token)
-		case err != nil:
-			s.log.Warn("hub oauth verification failed", "error", err)
-			http.Error(w, "hub identity lookup failed", http.StatusBadGateway)
-			return
-		case !identitiesMatch(caller.Username, hubUser, s.cfg.IdP):
-			s.cache.Invalidate(caller, token)
-			http.Error(w, "hub identity does not match OSAC user", http.StatusForbidden)
-			return
-		default:
-			writeJSON(w, http.StatusOK, StatusOK{OK: true})
+	returnTo := s.resolveReturnTo(r)
+	for {
+		if token, ok := s.cache.Get(caller); ok {
+			// Perses can relay 401 from a datasource while the hub token remains valid.
+			hubUser, err := s.hubUsername(r.Context(), token)
+			switch {
+			case errors.Is(err, errHubTokenRejected):
+				s.cache.Invalidate(caller, token)
+				continue
+			case err != nil:
+				s.log.Warn("hub oauth verification failed", "error", err)
+				http.Error(w, "hub identity lookup failed", http.StatusBadGateway)
+			case !identitiesMatch(caller.Username, hubUser, s.cfg.IdP):
+				s.cache.Invalidate(caller, token)
+				http.Error(w, "hub identity does not match OSAC user", http.StatusForbidden)
+			default:
+				writeJSON(w, http.StatusOK, StatusOK{OK: true})
+			}
 			return
 		}
-	}
-	returnTo := s.resolveReturnTo(r)
-	authURL, err := s.beginFlow(caller, returnTo)
-	if err != nil {
-		s.log.Error("hub oauth begin failed", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		authURL, err := s.beginFlow(caller, returnTo)
+		if err != nil {
+			s.log.Error("hub oauth begin failed", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if authURL == "" {
+			// A callback published a token after the cache miss.
+			continue
+		}
+		w.Header().Set(ChallengeHeader, "required")
+		writeJSON(w, http.StatusUnauthorized, AuthRequired{
+			Code:             CodeHUBAuthRequired,
+			AuthorizationURL: authURL,
+			ReturnTo:         returnTo,
+		})
 		return
 	}
-	w.Header().Set(ChallengeHeader, "required")
-	writeJSON(w, http.StatusUnauthorized, AuthRequired{
-		Code:             CodeHUBAuthRequired,
-		AuthorizationURL: authURL,
-		ReturnTo:         returnTo,
-	})
 }
 
 func (s *Service) resolveReturnTo(r *http.Request) string {
@@ -321,7 +327,9 @@ func (s *Service) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	if tr.ExpiresIn > 0 {
 		ttl = time.Duration(min(tr.ExpiresIn, int(maxCacheTTL/time.Second))) * time.Second
 	}
+	s.stateMu.Lock()
 	s.cache.Set(flow.Caller, tr.AccessToken, ttl)
+	s.stateMu.Unlock()
 	http.Redirect(w, r, flow.ReturnTo, http.StatusFound)
 }
 
@@ -334,11 +342,13 @@ func (s *Service) beginFlow(caller Caller, returnTo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.putFlow(state, pendingFlow{
+	if !s.putFlowIfUnauthenticated(state, pendingFlow{
 		Verifier: verifier,
 		Caller:   caller,
 		ReturnTo: returnTo,
-	})
+	}) {
+		return "", nil
+	}
 	params := url.Values{}
 	params.Set("response_type", "code")
 	params.Set("client_id", s.cfg.ClientID)
@@ -352,9 +362,12 @@ func (s *Service) beginFlow(caller Caller, returnTo string) (string, error) {
 	return strings.TrimSuffix(s.cfg.OAuthURL, "/") + "/oauth/authorize?" + params.Encode(), nil
 }
 
-func (s *Service) putFlow(state string, flow pendingFlow) {
-	s.flowsMu.Lock()
-	defer s.flowsMu.Unlock()
+func (s *Service) putFlowIfUnauthenticated(state string, flow pendingFlow) bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if _, ok := s.cache.Get(flow.Caller); ok {
+		return false
+	}
 	now := s.now()
 	for k, f := range s.flows {
 		if !now.Before(f.ExpiresAt) {
@@ -363,11 +376,12 @@ func (s *Service) putFlow(state string, flow pendingFlow) {
 	}
 	flow.ExpiresAt = now.Add(flowTTL)
 	s.flows[state] = flow
+	return true
 }
 
 func (s *Service) takeFlow(state string) (pendingFlow, bool) {
-	s.flowsMu.Lock()
-	defer s.flowsMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	flow, ok := s.flows[state]
 	if !ok {
 		return pendingFlow{}, false

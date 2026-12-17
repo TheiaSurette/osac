@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AlertActionCloseButton, Stack, Tab, TabTitleText, Tabs } from '@patternfly/react-core';
 import { CubesIcon } from '@patternfly/react-icons';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -46,14 +46,13 @@ const PersesMonitoring: React.FC<Props & { project: string }> = ({
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 0 } } }),
   );
-  const [dashboards, loaded, error, refresh] = useServiceData(() => service.listMonitoringDashboards(project), [], 0);
   // The relay's 401 may be Perses's own refusal (RelayedError), so it asks the console to check.
   const { checkSession } = useConsoleSession();
-  const pendingHubAuth = useRef<AbortController>(undefined);
+  const pendingHubAuth = useRef<{ controller: AbortController; verified: Promise<boolean> }>(undefined);
   const [hubAuthError, setHubAuthError] = useState<Error>();
   useLayoutEffect(
     () => () => {
-      pendingHubAuth.current?.abort();
+      pendingHubAuth.current?.controller.abort();
       pendingHubAuth.current = undefined;
     },
     [checkHubAuth],
@@ -63,28 +62,41 @@ const PersesMonitoring: React.FC<Props & { project: string }> = ({
       checkSession?.();
       return;
     }
-    if (pendingHubAuth.current) return;
+    if (pendingHubAuth.current) return pendingHubAuth.current.verified;
     const controller = new AbortController();
-    pendingHubAuth.current = controller;
     setHubAuthError(undefined);
-    void checkHubAuth(controller.signal).then(
+    const verified = checkHubAuth(controller.signal).then(
       (redirecting) => {
-        if (!redirecting && pendingHubAuth.current === controller) pendingHubAuth.current = undefined;
+        if (redirecting || controller.signal.aborted) return false;
+        pendingHubAuth.current = undefined;
+        return true;
       },
       (cause: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return false;
         pendingHubAuth.current = undefined;
         setHubAuthError(cause instanceof Error ? cause : new Error('Unable to reach the console server.'));
         checkSession?.();
+        return false;
       },
     );
+    pendingHubAuth.current = { controller, verified };
+    return verified;
   }, [checkHubAuth, checkSession]);
   useRelaySessionCheck(queryClient, checkRelayedSession);
-  useEffect(() => {
-    if (error instanceof ServiceError && error.status === 401) {
-      checkRelayedSession();
-    }
-  }, [error, checkRelayedSession]);
+  const [dashboards, loaded, error, refresh] = useServiceData(
+    async () => {
+      try {
+        return await service.listMonitoringDashboards(project);
+      } catch (cause) {
+        if (cause instanceof ServiceError && cause.status === 401 && (await checkRelayedSession())) {
+          return service.listMonitoringDashboards(project);
+        }
+        throw cause;
+      }
+    },
+    [],
+    0,
+  );
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const { pathname } = useLocation();

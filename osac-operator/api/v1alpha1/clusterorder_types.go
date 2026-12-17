@@ -20,7 +20,6 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 )
 
 const (
@@ -36,6 +35,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="has(self.networkAttachment) == has(oldSelf.networkAttachment) && (!has(self.networkAttachment) || self.networkAttachment == oldSelf.networkAttachment)",message="networkAttachment is immutable after creation"
 // +kubebuilder:validation:XValidation:rule="has(self.sshKey) == has(oldSelf.sshKey) && (!has(self.sshKey) || self.sshKey == oldSelf.sshKey)",message="sshKey is immutable after creation"
 // +kubebuilder:validation:XValidation:rule="(!has(oldSelf.supportsAutomaticCaaSEndpoints) && has(self.supportsAutomaticCaaSEndpoints) && self.supportsAutomaticCaaSEndpoints) || (has(self.supportsAutomaticCaaSEndpoints) == has(oldSelf.supportsAutomaticCaaSEndpoints) && (!has(self.supportsAutomaticCaaSEndpoints) || self.supportsAutomaticCaaSEndpoints == oldSelf.supportsAutomaticCaaSEndpoints))",message="supportsAutomaticCaaSEndpoints is immutable except for migration from unset to true"
+// +kubebuilder:validation:XValidation:rule="has(self.ingressAllocatedAddress) == has(oldSelf.ingressAllocatedAddress) && (!has(self.ingressAllocatedAddress) || self.ingressAllocatedAddress == oldSelf.ingressAllocatedAddress)",message="ingressAllocatedAddress is immutable after creation"
 type ClusterOrderSpec struct {
 	// TemplateID is the unique identigier of the cluster template to use when creating this cluster
 	// +kubebuilder:validation:Required
@@ -91,6 +91,12 @@ type ClusterOrderSpec struct {
 	// default subnet and security groups during creation.
 	// +kubebuilder:validation:Optional
 	NetworkAttachment *ClusterNetworkAttachment `json:"networkAttachment,omitempty"`
+	// IngressAllocatedAddress is the Fulfillment-assigned guest MetalLB address.
+	// The ClusterOrder controller validates it against the Subnet's recorded
+	// load-balancer VIP range and never allocates or releases it.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Format=ipv4
+	IngressAllocatedAddress string `json:"ingressAllocatedAddress,omitempty"`
 }
 
 // ClusterNetworkSpec defines networking configuration for a cluster.
@@ -192,11 +198,8 @@ type UpgradeObservation struct {
 	ReadyAtVersion bool `json:"readyAtVersion,omitempty"`
 	// State reports observed progress or a terminal result for the selected
 	// component.
-	// +kubebuilder:validation:Enum=Progressing;Succeeded;Failed
+	// +kubebuilder:validation:Enum=Progressing;Succeeded
 	State UpgradeObservationState `json:"state,omitempty"`
-	// Message explains a failed component's result without including provider
-	// output.
-	Message string `json:"message,omitempty"`
 }
 
 type UpgradeObservationState string
@@ -204,7 +207,6 @@ type UpgradeObservationState string
 const (
 	UpgradeObservationProgressing UpgradeObservationState = "Progressing"
 	UpgradeObservationSucceeded   UpgradeObservationState = "Succeeded"
-	UpgradeObservationFailed      UpgradeObservationState = "Failed"
 )
 
 // BareMetalNodeSpec holds configuration specific to bare-metal node requests.
@@ -302,12 +304,30 @@ const (
 	// operators have been successfully installed on the provisioned cluster.
 	// Owned by the AddOnOperatorReconciler. Does not gate Phase=Ready.
 	ClusterOrderConditionAddOnOperatorsReady ClusterOrderConditionType = "AddOnOperatorsReady"
+
+	// ClusterOrderConditionCSIDriverReady indicates whether the OSAC CSI
+	// driver install job has completed for the cluster. Owned by the
+	// CSIInstallReconciler. Does not gate Phase=Ready.
+	ClusterOrderConditionCSIDriverReady ClusterOrderConditionType = "CSIDriverReady"
 	// ClusterOrderConditionFulfillmentTrustReady indicates whether fulfillment trust is synchronized.
 	ClusterOrderConditionFulfillmentTrustReady ClusterOrderConditionType = "FulfillmentTrustReady"
 	// ClusterOrderConditionManagementPublicationReady indicates the management API endpoint is ready.
 	ClusterOrderConditionManagementPublicationReady ClusterOrderConditionType = "ManagementPublicationReady"
 	// ClusterOrderConditionEndpointsReady indicates the requested external endpoints and DNS are ready.
 	ClusterOrderConditionEndpointsReady ClusterOrderConditionType = "EndpointsReady"
+)
+
+// Reasons of the CSIDriverReady ClusterOrder condition.
+const (
+	// ClusterOrderReasonCSIDriverInstalling means no CSI install job has
+	// finished yet, or one is running.
+	ClusterOrderReasonCSIDriverInstalling = "CSIDriverInstalling"
+	// ClusterOrderReasonCSIDriverInstalled means the latest CSI install job
+	// succeeded.
+	ClusterOrderReasonCSIDriverInstalled = "CSIDriverInstalled"
+	// ClusterOrderReasonCSIDriverInstallFailed means the latest CSI install
+	// job failed or could not be launched. It is retried with backoff.
+	ClusterOrderReasonCSIDriverInstallFailed = "CSIDriverInstallFailed"
 )
 
 // ClusterOrderClusterReferenceType contains a reference to the namespace created by this ClusterOrder
@@ -378,6 +398,11 @@ type ClusterOrderStatus struct {
 	// One entry is recorded for each operator attempt.
 	// +kubebuilder:validation:Optional
 	AddOnOperatorJobs []AddOnOperatorJobStatus `json:"addOnOperatorJobs,omitempty"`
+
+	// CSIInstallJobs holds the history of the jobs that install the OSAC CSI
+	// driver for this cluster.
+	// +kubebuilder:validation:Optional
+	CSIInstallJobs []JobStatus `json:"csiInstallJobs,omitempty"`
 	// FulfillmentTrustBundleHash is the hash of the last synchronized fulfillment trust bundle.
 	// +kubebuilder:validation:Optional
 	FulfillmentTrustBundleHash string `json:"fulfillmentTrustBundleHash,omitempty"`
@@ -416,19 +441,11 @@ type ClusterOrderStatus struct {
 	// when publication only partially completed.
 	// +kubebuilder:validation:Optional
 	IngressDNSHostedClusterName string `json:"ingressDNSHostedClusterName,omitempty"`
-	// IngressAllocatedAddress is the Fabric Manager-reserved guest ingress address.
-	// +kubebuilder:validation:Optional
-	IngressAllocatedAddress string `json:"ingressAllocatedAddress,omitempty"`
 	// IngressDNSBaseDomain records the base domain supplied to the bootstrap
 	// ingress DNS publication. It is persisted before the first publication so
 	// cleanup can remove records after the HostedCluster and endpoint URLs vanish.
 	// +kubebuilder:validation:Optional
 	IngressDNSBaseDomain string `json:"ingressDNSBaseDomain,omitempty"`
-
-	// TaskInput is the persisted input used to release the Fabric Manager ingress reservation.
-	// +kubebuilder:validation:Optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	TaskInput *runtime.RawExtension `json:"taskInput,omitempty"`
 
 	// Jobs tracks ClusterOrder Fabric Manager and guest endpoint tasks.
 	// +kubebuilder:validation:Optional
@@ -436,6 +453,15 @@ type ClusterOrderStatus struct {
 	// +listMapKey=task
 	// +listMapKey=manager
 	Jobs []NetworkJobStatus `json:"jobs,omitempty"`
+
+	// EndpointDNSInputAddresses records, by publication task, the endpoint
+	// address the running or completed job was launched with. The result of a
+	// publication is valid only for that address, so a later reconcile cannot
+	// attribute it to an address that changed while the job ran. The engine
+	// records an adopted job's own launch input here before it persists the job
+	// identity.
+	// +kubebuilder:validation:Optional
+	EndpointDNSInputAddresses map[string]string `json:"endpointDNSInputAddresses,omitempty"`
 
 	// DesiredWorkers is the sum of the positive numberOfNodes values of the
 	// requested bare-metal node sets. It reports the requested capacity even before
@@ -582,7 +608,7 @@ type WorkerStatus struct {
 	RegistrationDeadline *metav1.Time `json:"registrationDeadline,omitempty"`
 
 	// StallReason records why this waiting worker exceeded its registration bound
-	// without being replaced (for example BindingPrerequisiteUnmet:RegistryProbePending
+	// without being replaced (for example BindingPrerequisiteUnmet:NetworkProofPending
 	// or PrerequisitesNotObservable). It is empty unless the worker is stalled,
 	// and the phase stays WaitingForAgent so the reserved host is retained.
 	// +kubebuilder:validation:Optional
@@ -593,23 +619,6 @@ type WorkerStatus struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Format=date-time
 	StalledSince *metav1.Time `json:"stalledSince,omitempty"`
-
-	// RegistryAccessReady records the OSAC worker-side image-pull probe. The
-	// probe runs after network handoff and the accepted DHCP lease, before Agent
-	// approval or NodePool selection.
-	// +kubebuilder:validation:Optional
-	RegistryAccessReady *metav1.Condition `json:"registryAccessReady,omitempty"`
-	// RegistryProbePrepared records that this BMI create attempt included the
-	// OSAC-owned worker registry probe in discovery Ignition. It lets existing
-	// workers without that attempt marker retain their supported legacy path.
-	// +kubebuilder:validation:Optional
-	RegistryProbePrepared bool `json:"registryProbePrepared,omitempty"`
-	// RegistryProbeImage is the release image embedded in this worker attempt's
-	// probe Ignition. It remains stable if the desired ClusterOrder image changes
-	// while the worker is already booting.
-	// +kubebuilder:validation:Optional
-	// +kubebuilder:validation:MaxLength=512
-	RegistryProbeImage string `json:"registryProbeImage,omitempty"`
 
 	// LastFailureReason is a machine-readable reason for the last failure
 	// (e.g. AgentRegistrationTimeout).

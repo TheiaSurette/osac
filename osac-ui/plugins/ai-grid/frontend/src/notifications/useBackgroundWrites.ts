@@ -3,6 +3,14 @@
 import { createContext, useContext } from 'react';
 import type { WriteOrigin, WriteSubject, WriteTarget } from './writeText';
 
+export type UnconfirmedWrite = Pick<WriteTarget, 'subject' | 'op' | 'id' | 'name' | 'version'> & {
+  key: string;
+  origin: WriteOrigin;
+  since: number;
+};
+
+export type VerifiedOutcome = 'applied' | 'not-applied';
+
 /**
  * How a write ended for the form: `done` when the backend answered within the form's short wait
  * (the notification center says so), `pending` when the notification center took it over (the
@@ -48,6 +56,9 @@ export type BackgroundWritesValue = {
   /** A refused create's draft, by the id in the toast's link (`?draft=`). */
   draftOf: (id: string) => WriteDraft | undefined;
   hasUnconfirmedWrite: (subject: WriteSubject) => boolean;
+  unconfirmedWrites: UnconfirmedWrite[];
+  recheckUnconfirmedWrite: (key: string) => void;
+  recordVerifiedOutcome: (key: string, outcome: VerifiedOutcome) => boolean;
 };
 
 export const BackgroundWritesContext = createContext<BackgroundWritesValue>({
@@ -59,6 +70,9 @@ export const BackgroundWritesContext = createContext<BackgroundWritesValue>({
   followWrite: () => undefined,
   draftOf: () => undefined,
   hasUnconfirmedWrite: () => false,
+  unconfirmedWrites: [],
+  recheckUnconfirmedWrite: () => undefined,
+  recordVerifiedOutcome: () => false,
 });
 
 export const useBackgroundWrites = () => useContext(BackgroundWritesContext);

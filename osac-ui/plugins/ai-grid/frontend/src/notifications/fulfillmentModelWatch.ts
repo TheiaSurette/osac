@@ -1,5 +1,5 @@
 import { Code, ConnectError } from '@connectrpc/connect';
-import { type ReadAnswer, READBACK_MS, READY_MS, statusOf, watchReady } from './writeWatches';
+import { type ReadAnswer, READBACK_MS, READY_MS, statusOf, watchChanges, watchReady } from './writeWatches';
 import { NotificationResponseStatus } from './useNotificationWatcher';
 import { holdsSent } from './writeFields';
 import type { NotifyInput } from './useNotifications';
@@ -45,7 +45,7 @@ export const acceptedModelNotice = (target: WriteTarget) =>
         target,
         target.op === 'update' ? `Changes to model ${target.name} accepted` : `Model ${target.name} accepted`,
         'info',
-        'Waiting for deployment status.',
+        target.op === 'update' ? 'Open the model to view deployment status.' : 'Waiting for deployment status.',
       );
 
 export const unverifiedModelNotice = (target: WriteTarget, message: string) =>
@@ -54,7 +54,7 @@ export const unverifiedModelNotice = (target: WriteTarget, message: string) =>
 type Decision =
   | { kind: 'wait'; notice?: Notice }
   | { kind: 'accepted' }
-  | { kind: 'finished'; notice: Notice }
+  | { kind: 'finished'; notice?: Notice }
   | { kind: 'hold'; notice: Notice };
 
 const finished = (notice: Notice): Decision => ({ kind: 'finished', notice });
@@ -76,6 +76,16 @@ export const evaluateFulfillmentModel = async (
   } catch (error) {
     const code = ConnectError.from(error).code;
     if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
+      if (stage === 'ready' || stage === 'changes') {
+        return finished(
+          notice(
+            target,
+            `Unable to confirm deployment status for ${target.name}`,
+            'warning',
+            'Access to its Fulfillment status was lost after the operation was accepted.',
+          ),
+        );
+      }
       return hold(target, 'Access to its Fulfillment status was lost. Check the operation before retrying.');
     }
     const limit = stage === 'readback' ? READBACK_MS : READY_MS;
@@ -113,51 +123,59 @@ export const evaluateFulfillmentModel = async (
   }
 
   const model = answer?.model;
-  const newObservation =
-    !!model &&
-    (stage !== 'changes' || (target.initialStatus !== undefined && statusOf(answer) !== target.initialStatus));
   if (!model) return finished(notice(target, `Model ${target.name} is no longer available`, 'warning'));
 
-  if (newObservation) {
-    const readiness = await watchReady(
+  if (stage === 'changes') {
+    const changes = await watchChanges(
       target,
       since,
       async () => answer,
       () => now,
+      target.initialStatus,
     );
-    if (
-      readiness.status === NotificationResponseStatus.ERROR ||
-      (readiness.status === NotificationResponseStatus.WARNING && now < since + READY_MS)
-    ) {
-      return finished(
-        notice(
-          target,
-          readiness.title,
-          readiness.status === NotificationResponseStatus.ERROR ? 'danger' : 'warning',
-          readiness.message,
-        ),
-      );
+    if (changes.status === NotificationResponseStatus.ERROR) {
+      return finished(notice(target, changes.title, 'danger', changes.message));
     }
-    if (readiness.status === NotificationResponseStatus.SUCCESS && model.phase !== 'Partially ready') {
-      return finished(
-        notice(target, stage === 'changes' ? `Model ${target.name} reports Ready` : readiness.title, 'success'),
-      );
-    }
-    if (model.state === 'Failed') {
+    if (model.state === 'Failed' && target.initialStatus !== undefined && statusOf(answer) !== target.initialStatus) {
       return finished(
         notice(target, `Model ${target.name} reports a deployment failure`, 'danger', model.statusMessage),
       );
     }
-    if (model.phase === 'Partially ready' || model.state === 'Partially ready') {
-      const partial = notice(target, `Model ${target.name} is partially ready`, 'info');
-      return now >= since + READY_MS ? finished({ ...partial, variant: 'warning' }) : { kind: 'wait', notice: partial };
-    }
+    return changes.status === NotificationResponseStatus.REPOLL ? { kind: 'wait' } : { kind: 'finished' };
   }
 
+  const readiness = await watchReady(
+    target,
+    since,
+    async () => answer,
+    () => now,
+  );
+  if (
+    readiness.status === NotificationResponseStatus.ERROR ||
+    (readiness.status === NotificationResponseStatus.WARNING && now < since + READY_MS)
+  ) {
+    return finished(
+      notice(
+        target,
+        readiness.title,
+        readiness.status === NotificationResponseStatus.ERROR ? 'danger' : 'warning',
+        readiness.message,
+      ),
+    );
+  }
+  if (readiness.status === NotificationResponseStatus.SUCCESS && model.phase !== 'Partially ready') {
+    return finished(notice(target, readiness.title, 'success'));
+  }
+  if (model.state === 'Failed') {
+    return finished(notice(target, `Model ${target.name} reports a deployment failure`, 'danger', model.statusMessage));
+  }
+  if (model.phase === 'Partially ready' || model.state === 'Partially ready') {
+    const partial = notice(target, `Model ${target.name} is partially ready`, 'info');
+    return now >= since + READY_MS ? finished({ ...partial, variant: 'warning' }) : { kind: 'wait', notice: partial };
+  }
   if (now >= since + READY_MS) {
     return finished(notice(target, `Unable to confirm deployment status for ${target.name}`, 'warning'));
   }
-  if (!newObservation) return { kind: 'wait' };
   if (model.phase === 'Saved to Git' || model.state === 'Saved to Git') {
     return { kind: 'wait', notice: notice(target, `Model ${target.name} saved to Git`, 'info') };
   }

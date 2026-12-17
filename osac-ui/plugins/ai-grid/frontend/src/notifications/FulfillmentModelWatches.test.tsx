@@ -5,8 +5,14 @@ import { useEffect } from 'react';
 import { BackendProvider } from '../api/connect/BackendProvider';
 import { fakeClients } from '../api/connect/testing';
 import { memoryStorage } from '../__tests__/memoryStorage';
-import { ModelPhase, ModelSchema, ModelState } from '../gen-fulfillment/osac/public/v1/model_type_pb';
+import {
+  ModelDeploymentState,
+  ModelPhase,
+  ModelSchema,
+  ModelState,
+} from '../gen-fulfillment/osac/public/v1/model_type_pb';
 import { Models } from '../gen-fulfillment/osac/public/v1/models_service_pb';
+import { toModelView } from '../pages/models/modelView';
 import { BackgroundWritesProvider } from './BackgroundWritesProvider';
 import {
   NotificationResponseStatus,
@@ -18,7 +24,7 @@ import { watchesKey } from './storageKeys';
 import { type BackgroundWritesValue, useBackgroundWrites } from './useBackgroundWrites';
 import { useNotifications } from './useNotifications';
 import { sentFulfillmentModelFields } from './writeFields';
-import { READBACK_MS, READBACK_POLL_MS } from './writeWatches';
+import { READBACK_MS, READBACK_POLL_MS, READY_MS, statusOf } from './writeWatches';
 
 const widget = {
   subject: 'model',
@@ -57,6 +63,7 @@ const setup = (read: () => MessageInitShape<typeof ModelSchema> | undefined, sto
     return { object: create(ModelSchema, object) };
   });
   const fulfillmentModelTransport = createRouterTransport((router) => router.service(Models, { get: publicGet }));
+  const recoveryPolicy = { canReplayCreate: () => false, canRecordVerifiedOutcome: () => false };
   let writes: BackgroundWritesValue | undefined;
   const Capture = () => {
     const value = useBackgroundWrites();
@@ -81,6 +88,7 @@ const setup = (read: () => MessageInitShape<typeof ModelSchema> | undefined, sto
             owner="operator"
             now={() => clock}
             fulfillmentStatusTransport={fulfillmentModelTransport}
+            recoveryPolicy={recoveryPolicy}
           >
             <Capture />
           </BackgroundWritesProvider>
@@ -197,17 +205,93 @@ it('holds a lost edit with the same version but accepts an acknowledged no-op', 
   );
 });
 
-it('holds operations when public Get denies permission without trying the provider', async () => {
-  const { submit, providerGet, poll } = setup(() => {
-    throw new ConnectError('Access revoked.', Code.PermissionDenied);
+it.each(['create', 'update'] as const)(
+  'ends the acknowledged %s watch without holding the catalog when status access is lost',
+  async (op) => {
+    const { submit, storage, providerGet, poll } = setup(() => {
+      throw new ConnectError('Access revoked.', Code.PermissionDenied);
+    });
+    const mutation = vi.fn(async () => undefined);
+    await act(async () => expect(await submit({ ...widget, op }, mutation)).toBe('done'));
+    await poll();
+    expect(screen.getByText('Unable to confirm deployment status for Widget')).toBeVisible();
+    expect(storage.values.has(watchesKey('operator'))).toBe(false);
+
+    const next = vi.fn(async () => undefined);
+    await act(async () =>
+      expect(await submit({ ...widget, id: 'another', name: 'Another', origin: 'provider' }, next)).toBe('done'),
+    );
+    expect(providerGet).not.toHaveBeenCalled();
+    expect(mutation).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledOnce();
+  },
+);
+
+it('holds an unverified deletion and rechecks it at its origin when another write is attempted', async () => {
+  let canRead = false;
+  const { submit, publicGet, providerGet, poll } = setup(() => {
+    if (!canRead) throw new ConnectError('Access revoked.', Code.PermissionDenied);
+    return undefined;
   });
-  const mutation = vi.fn(async () => undefined);
-  await act(async () => expect(await submit(widget, mutation)).toBe('done'));
+  const remove = vi.fn(async () => undefined);
+  await act(async () => expect(await submit({ ...widget, op: 'delete', version: 1 }, remove)).toBe('done'));
   await poll();
-  expect(await screen.findByText('Unable to reconcile model Widget')).toBeVisible();
-  await expect(submit(widget, mutation)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  expect(screen.getByText('Unable to reconcile model Widget')).toBeVisible();
+
+  const next = vi.fn(async () => undefined);
+  const another = { ...widget, id: 'another', name: 'Another' };
+  canRead = true;
+  await expect(submit(another, next)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  expect(next).not.toHaveBeenCalled();
+  await poll();
+  expect(screen.getByText('Model Widget deleted')).toBeVisible();
+  await act(async () => expect(await submit(another, next)).toBe('done'));
+  expect(publicGet).toHaveBeenCalledTimes(2);
   expect(providerGet).not.toHaveBeenCalled();
-  expect(mutation).toHaveBeenCalledOnce();
+  expect(remove).toHaveBeenCalledOnce();
+  expect(next).toHaveBeenCalledOnce();
+});
+
+it('keeps an edit accepted while an old deployment is running and reports a later rollout failure', async () => {
+  const running = { cluster: 'site-a', phase: ModelPhase.READY, deployment: ModelDeploymentState.RUNNING };
+  const original = {
+    id: 'widget',
+    metadata: { version: 1 },
+    status: { phase: ModelPhase.READY, clusters: [running] },
+  };
+  let status: MessageInitShape<typeof ModelSchema>['status'] = {
+    phase: ModelPhase.PENDING,
+    clusters: [{ ...running, phase: ModelPhase.PENDING }],
+  };
+  const { submit, storage, poll } = setup(() => ({ ...original, metadata: { version: 2 }, status }));
+  const initialStatus = statusOf({ version: 1, model: toModelView(create(ModelSchema, original)) });
+
+  await act(async () =>
+    expect(await submit({ ...widget, op: 'update', version: 1, initialStatus }, async () => undefined)).toBe('done'),
+  );
+  await poll();
+  expect(screen.getByText('Changes to model Widget accepted')).toBeVisible();
+  expect(storage.values.has(watchesKey('operator'))).toBe(true);
+
+  status = {
+    phase: ModelPhase.FAILED,
+    clusters: [{ ...running, phase: ModelPhase.FAILED, deployment: ModelDeploymentState.FAILED }],
+  };
+  await poll(READBACK_POLL_MS);
+  expect(screen.getByText('Unable to roll out changes to model Widget')).toBeVisible();
+  expect(storage.values.has(watchesKey('operator'))).toBe(false);
+});
+
+it('keeps the accepted notice after the edit watch ends without observing a rollout failure', async () => {
+  const { submit, storage, poll } = setup(() => ({
+    id: 'widget',
+    metadata: { version: 2 },
+    status: { phase: ModelPhase.READY },
+  }));
+  await act(async () => expect(await submit({ ...widget, op: 'update' }, async () => undefined)).toBe('done'));
+  await poll(READY_MS);
+  expect(screen.getByText('Changes to model Widget accepted')).toBeVisible();
+  expect(storage.values.has(watchesKey('operator'))).toBe(false);
 });
 
 it('keeps one public rollout entry when an acknowledged edit supersedes a deployment watch', async () => {
@@ -236,6 +320,6 @@ it('keeps one public rollout entry when an acknowledged edit supersedes a deploy
   phase = ModelPhase.READY;
   await poll(READBACK_POLL_MS);
   expect(screen.getAllByRole('listitem')).toHaveLength(1);
-  expect(screen.getByText('Model Widget reports Ready')).toBeVisible();
+  expect(screen.getByText('Changes to model Widget accepted')).toBeVisible();
   expect(publicGet).toHaveBeenCalledTimes(3);
 });

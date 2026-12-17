@@ -105,10 +105,17 @@ test('resolves canonical and legacy model collisions in the shell', async ({ pag
   await expect(page.getByRole('heading', { name: 'Model deploy', level: 1 })).toBeVisible();
   await page.goto(`${grid.mount}/models/deploy`);
   await expect(page.getByRole('heading', { name: 'Deploy model', level: 1 })).toBeVisible();
-  await page.goto(`${grid.mount}/models/view/edit`);
+  await page.goto(`${grid.mount}/models`);
+  await page.getByRole('link', { name: 'Model edit', exact: true }).click();
+  await expect(page).toHaveURL(`${grid.mount}/models/view/edit/details`);
   await expect(page.getByRole('heading', { name: 'Model edit', level: 1 })).toBeVisible();
-  await page.goto(`${grid.mount}/models/edit/view`);
+  await page.goto(`${grid.mount}/models/view/edit?from=bookmark#edit`);
+  await expect(page).toHaveURL(`${grid.mount}/models/edit/view?from=bookmark#edit`);
   await expect(page.getByRole('heading', { name: 'Edit model', level: 1 })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Model view', exact: true })).toHaveAttribute(
+    'href',
+    `${grid.mount}/models/view/view`,
+  );
   await page.goto(`${grid.mount}/models/alpha?from=bookmark#details`);
   await expect(page).toHaveURL(`${grid.mount}/models/view/alpha?from=bookmark#details`);
   await expect(page.getByRole('heading', { name: 'Model alpha', level: 1 })).toBeVisible();

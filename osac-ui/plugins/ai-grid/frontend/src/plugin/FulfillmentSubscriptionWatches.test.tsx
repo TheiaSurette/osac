@@ -246,6 +246,29 @@ it('retains an unknown operation after access loss without a provider readback o
   expect(requests).not.toContain(`${providerService}/Create`);
 });
 
+it('rechecks a held subscription write at Fulfillment after rollback', async () => {
+  const user = userEvent.setup();
+  let allowed = false;
+  const requests = setup({
+    op: 'update',
+    stage: 'readback',
+    answer: () => (allowed ? result('Active') : Response.json({ code: 'permission_denied' }, { status: 403 })),
+  });
+
+  const recheck = await screen.findByRole('button', { name: 'Recheck at Fulfillment' });
+  allowed = true;
+  await user.click(recheck);
+
+  expect(await screen.findByText('Changes to subscription research saved')).toBeVisible();
+  expect(screen.queryByText('Unconfirmed subscription operation for research')).not.toBeInTheDocument();
+  expect(requests.filter((request) => request.startsWith(publicService))).toEqual([
+    `${publicService}/Get`,
+    `${publicService}/Get`,
+  ]);
+  expect(requests).not.toContain(`${providerService}/Get`);
+  expect(requests).not.toContain(`${providerService}/Update`);
+});
+
 it.each([
   ['create', 'ready', 'permission_denied', 403],
   ['update', 'changes', 'unauthenticated', 401],
